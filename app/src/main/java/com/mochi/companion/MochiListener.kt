@@ -10,7 +10,6 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.ComponentName
@@ -23,15 +22,10 @@ import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.ParcelUuid
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import java.util.UUID
 
-/**
- * Watches whatever music app is playing (needs notification access), and sends
- * "state<TAB>title<TAB>artist<TAB>durationSec<TAB>positionSec" to Mochi over BLE.
- */
 @SuppressLint("MissingPermission")
 class MochiListener : NotificationListenerService() {
 
@@ -54,7 +48,6 @@ class MochiListener : NotificationListenerService() {
     private val sessionsListener =
         MediaSessionManager.OnActiveSessionsChangedListener { list -> attach(list ?: emptyList()) }
 
-    // ---------- lifecycle ----------
     override fun onListenerConnected() {
         instance = this
         status = "Starting…"
@@ -80,7 +73,7 @@ class MochiListener : NotificationListenerService() {
     private val loop = object : Runnable {
         override fun run() {
             if (gatt == null && !scanning) startScan()
-            else if (ch != null) push()   // heartbeat keeps the progress bar in sync
+            else if (ch != null) push()
             h.postDelayed(this, 6000)
         }
     }
@@ -91,7 +84,6 @@ class MochiListener : NotificationListenerService() {
         startScan()
     }
 
-    // ---------- media sessions ----------
     private fun attach(list: List<MediaController>) {
         for ((c, cb) in callbacks) try { c.unregisterCallback(cb) } catch (_: Exception) {}
         callbacks.clear()
@@ -130,7 +122,6 @@ class MochiListener : NotificationListenerService() {
         send("${if (playing) 1 else 0}\t$title\t$artist\t$durSec\t$posSec")
     }
 
-    // ---------- BLE ----------
     private fun hasPerm(): Boolean =
         if (Build.VERSION.SDK_INT >= 31)
             checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
@@ -140,6 +131,9 @@ class MochiListener : NotificationListenerService() {
     private val scanCb = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             if (gatt != null) return
+            val name = result.device.name ?: result.scanRecord?.deviceName
+            val hasSvc = result.scanRecord?.serviceUuids?.any { it.uuid == SVC } == true
+            if (name != "Mochi" && !hasSvc) return
             stopScan()
             status = "Found Mochi, connecting…"
             gatt = result.device.connectGatt(this@MochiListener, false, gcb, BluetoothDevice.TRANSPORT_LE)
@@ -155,11 +149,10 @@ class MochiListener : NotificationListenerService() {
         if (adapter == null || !adapter.isEnabled) { status = "Turn Bluetooth on"; return }
         if (!hasPerm()) { status = "Tap “1. Allow Bluetooth” in the app"; return }
         val scanner = adapter.bluetoothLeScanner ?: return
-        val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SVC)).build()
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         scanning = true
         status = "Looking for Mochi…"
-        scanner.startScan(listOf(filter), settings, scanCb)
+        scanner.startScan(null, settings, scanCb)
         h.postDelayed({ stopScan() }, 15000)
     }
 
