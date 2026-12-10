@@ -2,10 +2,14 @@ package com.mochi.companion
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -15,12 +19,14 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlin.math.abs
 
 class MainActivity : Activity() {
 
@@ -32,6 +38,10 @@ class MainActivity : Activity() {
     private lateinit var petHeaderTitle: TextView
     private lateinit var moodBadge: TextView
     private lateinit var countersText: TextView
+
+    private lateinit var doodlePad: DoodleCanvasView
+    private lateinit var btnPenMode: Button
+    private lateinit var btnBrushSize: Button
 
     private lateinit var barHungerFill: View
     private lateinit var barHungerPct: TextView
@@ -114,6 +124,220 @@ class MainActivity : Activity() {
             ).apply {
                 topMargin = dp(8)
             }
+        }
+    }
+
+    // ================= 128x64 Live OLED Doodle Canvas =================
+    inner class DoodleCanvasView(context: Context) : View(context) {
+        private val pixels = BooleanArray(128 * 64)
+        private val queue = ArrayList<String>()
+        private val uiHandler = Handler(Looper.getMainLooper())
+
+        var eraseMode = false
+        var brushRadius = 1 // 0 = 1px, 1 = 3px thick OLED stroke
+
+        private var lastX = -1
+        private var lastY = -1
+
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#060A12")
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#2563EB")
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+        }
+        private val gridPaint = Paint().apply {
+            color = Color.parseColor("#131C31")
+            strokeWidth = 1f
+        }
+        private val pixelPaint = Paint().apply {
+            color = Color.parseColor("#38BDF8")
+            style = Paint.Style.FILL
+        }
+        private val corePaint = Paint().apply {
+            color = Color.parseColor("#E0F2FE")
+            style = Paint.Style.FILL
+        }
+        private val rect = RectF()
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            setMeasuredDimension(w, (w / 2).coerceAtLeast(dp(120)))
+        }
+
+        private fun toOledX(px: Float): Int =
+            ((px / width.coerceAtLeast(1)) * 128f).toInt().coerceIn(0, 127)
+
+        private fun toOledY(py: Float): Int =
+            ((py / height.coerceAtLeast(1)) * 64f).toInt().coerceIn(0, 63)
+
+        private fun stampLocal(cx: Int, cy: Int, r: Int, on: Boolean) {
+            if (r <= 0) {
+                if (cx in 0..127 && cy in 0..63) pixels[cy * 128 + cx] = on
+                return
+            }
+            for (dy in -r..r) {
+                for (dx in -r..r) {
+                    if (dx * dx + dy * dy <= r * r + 1) {
+                        val nx = cx + dx
+                        val ny = cy + dy
+                        if (nx in 0..127 && ny in 0..63) {
+                            pixels[ny * 128 + nx] = on
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun drawLocalLine(x0In: Int, y0In: Int, x1: Int, y1: Int, r: Int, on: Boolean) {
+            var x0 = x0In
+            var y0 = y0In
+            val dx = abs(x1 - x0)
+            val sx = if (x0 < x1) 1 else -1
+            val dy = -abs(y1 - y0)
+            val sy = if (y0 < y1) 1 else -1
+            var err = dx + dy
+            while (true) {
+                stampLocal(x0, y0, r, on)
+                if (x0 == x1 && y0 == y1) break
+                val e2 = 2 * err
+                if (e2 >= dy) { err += dy; x0 += sx }
+                if (e2 <= dx) { err += dx; y0 += sy }
+            }
+        }
+
+        private val flushRunnable = object : Runnable {
+            override fun run() {
+                flushQueue()
+            }
+        }
+
+        private fun enqueueSegment(x0: Int, y0: Int, x1: Int, y1: Int) {
+            val col = if (eraseMode) 0 else 1
+            queue.add("$x0,$y0,$x1,$y1,$brushRadius,$col")
+            if (queue.size >= 8) {
+                uiHandler.removeCallbacks(flushRunnable)
+                flushQueue()
+            } else {
+                uiHandler.removeCallbacks(flushRunnable)
+                uiHandler.postDelayed(flushRunnable, 24L)
+            }
+        }
+
+        private fun flushQueue() {
+            if (queue.isEmpty()) return
+            val count = queue.size.coerceAtMost(8)
+            val batch = queue.subList(0, count).joinToString(";")
+            queue.subList(0, count).clear()
+            MochiListener.instance?.sendCommand("DRAW\tB\t$batch")
+            if (queue.isNotEmpty()) {
+                uiHandler.postDelayed(flushRunnable, 24L)
+            }
+        }
+
+        fun clearCanvas() {
+            uiHandler.removeCallbacks(flushRunnable)
+            queue.clear()
+            pixels.fill(false)
+            invalidate()
+            MochiListener.instance?.sendCommand("DRAW\tCLR")
+        }
+
+        fun exitDrawMode() {
+            uiHandler.removeCallbacks(flushRunnable)
+            flushQueue()
+            MochiListener.instance?.sendCommand("DRAW\tEXIT")
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    val ox = toOledX(event.x)
+                    val oy = toOledY(event.y)
+                    drawLocalLine(ox, oy, ox, oy, brushRadius, !eraseMode)
+                    enqueueSegment(ox, oy, ox, oy)
+                    lastX = ox
+                    lastY = oy
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    for (h in 0 until event.historySize) {
+                        val hx = toOledX(event.getHistoricalX(h))
+                        val hy = toOledY(event.getHistoricalY(h))
+                        if (lastX >= 0 && (hx != lastX || hy != lastY)) {
+                            drawLocalLine(lastX, lastY, hx, hy, brushRadius, !eraseMode)
+                            enqueueSegment(lastX, lastY, hx, hy)
+                            lastX = hx
+                            lastY = hy
+                        }
+                    }
+                    val ox = toOledX(event.x)
+                    val oy = toOledY(event.y)
+                    if (lastX >= 0 && (ox != lastX || oy != lastY)) {
+                        drawLocalLine(lastX, lastY, ox, oy, brushRadius, !eraseMode)
+                        enqueueSegment(lastX, lastY, ox, oy)
+                        lastX = ox
+                        lastY = oy
+                    }
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    lastX = -1
+                    lastY = -1
+                    uiHandler.removeCallbacks(flushRunnable)
+                    flushQueue()
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val rad = dp(12).toFloat()
+
+            rect.set(1f, 1f, w - 1f, h - 1f)
+            canvas.drawRoundRect(rect, rad, rad, bgPaint)
+
+            val cellW = w / 128f
+            val cellH = h / 64f
+
+            // Subtle 16-pixel grid guides
+            for (gx in 16 until 128 step 16) {
+                val x = gx * cellW
+                canvas.drawLine(x, 4f, x, h - 4f, gridPaint)
+            }
+            for (gy in 16 until 64 step 16) {
+                val y = gy * cellH
+                canvas.drawLine(4f, y, w - 4f, y, gridPaint)
+            }
+
+            // Render active OLED pixels
+            for (y in 0 until 64) {
+                val rowOff = y * 128
+                val top = y * cellH
+                val bottom = top + cellH
+                for (x in 0 until 128) {
+                    if (pixels[rowOff + x]) {
+                        val left = x * cellW
+                        val right = left + cellW
+                        canvas.drawRect(left, top, right, bottom, pixelPaint)
+                        if (cellW > 3f) {
+                            canvas.drawRect(left + 1f, top + 1f, right - 1f, bottom - 1f, corePaint)
+                        }
+                    }
+                }
+            }
+
+            canvas.drawRoundRect(rect, rad, rad, borderPaint)
         }
     }
 
@@ -252,7 +476,87 @@ class MainActivity : Activity() {
         headerCard.addView(statusPill)
         root.addView(headerCard)
 
-        // ================= 2. LIVE TAMAGOTCHI STAT BARS =================
+        // ================= 2. LIVE DOODLE PAD (STREAMS TO MOCHI OLED) =================
+        val drawCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg()
+            setPadding(dp(18), dp(16), dp(18), dp(18))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(14)
+            }
+        }
+
+        val drawHeadRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val drawTitle = TextView(this).apply {
+            text = "LIVE DOODLE PAD"
+            textSize = 11f
+            letterSpacing = 0.08f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.parseColor("#38BDF8"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val drawHint = TextView(this).apply {
+            text = "Draws live on OLED"
+            textSize = 12f
+            setTextColor(colTextSecondary)
+        }
+        drawHeadRow.addView(drawTitle)
+        drawHeadRow.addView(drawHint)
+        drawCard.addView(drawHeadRow)
+
+        doodlePad = DoodleCanvasView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+        drawCard.addView(doodlePad)
+
+        val drawToolsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+
+        btnPenMode = actionChip("✏️ Pen", colBlue) {
+            doodlePad.eraseMode = !doodlePad.eraseMode
+            btnPenMode.text = if (doodlePad.eraseMode) "🧽 Erase" else "✏️ Pen"
+            btnPenMode.background = buttonBg(if (doodlePad.eraseMode) colPink else colBlue)
+        }
+
+        btnBrushSize = actionChip("● Thick", colSlateBtn) {
+            doodlePad.brushRadius = if (doodlePad.brushRadius == 1) 0 else 1
+            btnBrushSize.text = if (doodlePad.brushRadius == 1) "● Thick" else "• Thin"
+        }
+
+        val btnClearDraw = actionChip("🗑️ Clear", colRed) {
+            doodlePad.clearCanvas()
+        }
+
+        val btnExitDraw = actionChip("👀 Face", colEmerald) {
+            doodlePad.exitDrawMode()
+        }
+
+        drawToolsRow.addView(btnPenMode)
+        drawToolsRow.addView(btnBrushSize)
+        drawToolsRow.addView(btnClearDraw)
+        drawToolsRow.addView(btnExitDraw)
+        drawCard.addView(drawToolsRow)
+        root.addView(drawCard)
+
+        // ================= 3. LIVE TAMAGOTCHI STAT BARS =================
         val statsCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -298,7 +602,6 @@ class MainActivity : Activity() {
         val aPair = createStatBar(statsCard, "Anger", colRed)
         barAngerFill = aPair.first; barAngerPct = aPair.second
 
-        // Quick Care Buttons
         val careRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -315,7 +618,7 @@ class MainActivity : Activity() {
         statsCard.addView(careRow)
         root.addView(statsCard)
 
-        // ================= 3. CHOOSE PET SPECIES =================
+        // ================= 4. CHOOSE PET SPECIES =================
         val petSelectCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -359,7 +662,7 @@ class MainActivity : Activity() {
         petSelectCard.addView(petRow)
         root.addView(petSelectCard)
 
-        // ================= 4. EMOTIONS DECK =================
+        // ================= 5. EMOTIONS DECK =================
         val emoCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -407,7 +710,7 @@ class MainActivity : Activity() {
         emoCard.addView(emoRow2)
         root.addView(emoCard)
 
-        // ================= 5. PERMISSIONS & CONNECTION =================
+        // ================= 6. PERMISSIONS & CONNECTION =================
         val setupCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -513,6 +816,7 @@ class MainActivity : Activity() {
         }
 
         val (moodLabel, moodCol) = when (MochiListener.currentMood) {
+            "DRAWING" -> Pair("Mood: Live Doodle Mode 🎨", Color.parseColor("#38BDF8"))
             "ANGRY" -> Pair("Mood: Angry 💢 (Blush 3x to calm!)", Color.parseColor("#FB7185"))
             "CRYING" -> Pair("Mood: Crying 😭 (Needs comfort!)", Color.parseColor("#60A5FA"))
             "SAD" -> Pair("Mood: Sad & Lonely 😢", Color.parseColor("#93C5FD"))
