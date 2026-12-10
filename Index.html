@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Mochi Companion Web</title>
+  <style>
+    :root {
+      --bg: #0B0F1A;
+      --card: #141B2D;
+      --border: #24304D;
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+      --blue: #2563EB;
+      --sky: #38BDF8;
+      --pink: #DB2777;
+      --emerald: #059669;
+      --amber: #D97706;
+      --red: #DC2626;
+      --purple: #7C3AED;
+      --slate: #1E293B;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .wrap { max-width: 560px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 16px;
+    }
+    .row { display: flex; align-items: center; gap: 10px; }
+    .space-between { justify-content: space-between; }
+    .heading {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin: 0 0 10px 0;
+    }
+    .pet-title { font-size: 20px; font-weight: 700; margin: 0; }
+    .mood-badge { font-size: 13px; font-weight: 600; color: var(--sky); margin-top: 2px; }
+    .pill {
+      margin-top: 12px;
+      padding: 8px 12px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 600;
+      border: 1px solid #FB7185;
+      background: #4C0519;
+      color: #FB7185;
+    }
+    .pill.connected { border-color: #34D399; background: #064E3B; color: #34D399; }
+    .pill.scanning { border-color: #60A5FA; background: #172554; color: #60A5FA; }
+    .alert-banner {
+      display: none;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: #3B0764;
+      border: 1px solid #C084FC;
+      color: #F3E8FF;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    button {
+      border: none;
+      border-radius: 12px;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 11px 10px;
+      cursor: pointer;
+      background: var(--slate);
+      transition: transform 0.06s ease, opacity 0.15s ease;
+    }
+    button:active { transform: scale(0.97); }
+    .btn-full { width: 100%; font-size: 14px; padding: 12px; margin-top: 10px; }
+    .btn-blue { background: var(--blue); }
+    .btn-pink { background: var(--pink); }
+    .btn-emerald { background: var(--emerald); }
+    .btn-amber { background: var(--amber); }
+    .btn-red { background: var(--red); }
+    .btn-purple { background: var(--purple); }
+    .btn-active { background: var(--blue); outline: 1px solid #60A5FA; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    canvas {
+      width: 100%;
+      aspect-ratio: 2 / 1;
+      background: #060A12;
+      border: 2px solid var(--blue);
+      border-radius: 12px;
+      display: block;
+      touch-action: none;
+    }
+    .stat-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+    .stat-lbl { width: 66px; font-size: 13px; font-weight: 600; }
+    .track {
+      flex: 1;
+      height: 10px;
+      background: #0B0F1A;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .fill { height: 100%; width: 50%; border-radius: 6px; transition: width 0.25s ease; }
+    .pct { width: 38px; text-align: right; font-size: 12px; color: var(--muted); }
+    input {
+      width: 100%;
+      background: #0B0F1A;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      padding: 10px 12px;
+      font-size: 13px;
+      margin-bottom: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- Header & Connection -->
+    <div class="card">
+      <div class="row space-between">
+        <div>
+          <h1 class="pet-title" id="petTitle">Mochi (Blob)</h1>
+          <div class="mood-badge" id="moodBadge">Mood: Chilling ✨</div>
+        </div>
+        <button id="btnChime" onclick="toggleChime()">🔔 Alerts: ON</button>
+      </div>
+      <div class="pill" id="statusPill">● Not connected — tap Connect below</div>
+      <button class="btn-full btn-blue" id="btnConnect" onclick="connectMochi()">Connect to Mochi via Bluetooth</button>
+    </div>
+
+    <div class="alert-banner" id="alertBanner"></div>
+
+    <!-- Live 128x64 Doodle Pad -->
+    <div class="card">
+      <div class="row space-between" style="margin-bottom: 8px;">
+        <span class="heading" style="color: var(--sky); margin: 0;">Live Doodle Pad (128×64 OLED)</span>
+        <span style="font-size: 12px; color: var(--muted);">Draw with finger</span>
+      </div>
+      <canvas id="oledCanvas" width="128" height="64"></canvas>
+      <div class="grid-4" style="margin-top: 10px;">
+        <button id="btnPen" class="btn-blue" onclick="toggleErase()">✏️ Pen</button>
+        <button id="btnSize" onclick="toggleSize()">● Thick</button>
+        <button class="btn-red" onclick="clearPad()">🗑️ Clear</button>
+        <button class="btn-emerald" onclick="exitDraw()">👀 Face</button>
+      </div>
+    </div>
+
+    <!-- Live Stats & Care Actions -->
+    <div class="card">
+      <div class="row space-between">
+        <span class="heading" style="color: var(--sky); margin: 0;">Live Pet Stats</span>
+        <span style="font-size: 12px; color: var(--muted);" id="countersText">Fed: 0 • Smiles: 0</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-lbl">Hunger</span>
+        <div class="track"><div class="fill" id="barHung" style="background: var(--amber); width: 100%;"></div></div>
+        <span class="pct" id="pctHung">100%</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-lbl">Playtime</span>
+        <div class="track"><div class="fill" id="barPlay" style="background: var(--blue); width: 40%;"></div></div>
+        <span class="pct" id="pctPlay">40%</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-lbl">In Love</span>
+        <div class="track"><div class="fill" id="barLove" style="background: var(--pink); width: 30%;"></div></div>
+        <span class="pct" id="pctLove">30%</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-lbl">Anger</span>
+        <div class="track"><div class="fill" id="barAngr" style="background: var(--red); width: 5%;"></div></div>
+        <span class="pct" id="pctAngr">5%</span>
+      </div>
+      <div class="grid-4" style="margin-top: 14px;">
+        <button class="btn-amber" onclick="sendCmd('CMD\tFEED')">🍙 Feed</button>
+        <button class="btn-pink" onclick="sendCmd('CMD\tPET')">💕 Blush</button>
+        <button class="btn-blue" onclick="sendCmd('CMD\tPLAY')">⚽ Play</button>
+        <button class="btn-purple" onclick="sendCmd('CMD\tSLEEP')">💤 Sleep</button>
+      </div>
+    </div>
+
+    <!-- Choose Pet Species -->
+    <div class="card">
+      <p class="heading" style="color: #34D399;">Choose Your Pet</p>
+      <div class="grid-4">
+        <button id="pet0" class="btn-active" onclick="setPet(0)">🫧 Mochi</button>
+        <button id="pet1" onclick="setPet(1)">🐱 Neko</button>
+        <button id="pet2" onclick="setPet(2)">🐰 Bunny</button>
+        <button id="pet3" onclick="setPet(3)">🤖 Robo</button>
+      </div>
+    </div>
+
+    <!-- Trigger Emotions -->
+    <div class="card">
+      <p class="heading" style="color: #FF6B9D;">Trigger Emotions</p>
+      <div class="grid-4">
+        <button onclick="sendCmd('CMD\tEMO\t0')">😊 Happy</button>
+        <button onclick="sendCmd('CMD\tEMO\t1')">😍 Love</button>
+        <button onclick="sendCmd('CMD\tEMO\t9')">😂 Laugh</button>
+        <button onclick="sendCmd('CMD\tEMO\t8')">😳 Shy</button>
+      </div>
+      <div class="grid-4" style="margin-top: 8px;">
+        <button onclick="sendCmd('CMD\tEMO\t2')">😢 Sad</button>
+        <button onclick="sendCmd('CMD\tEMO\t3')">💢 Angry</button>
+        <button onclick="sendCmd('CMD\tEMO\t4')">😭 Cry</button>
+        <button onclick="sendCmd('CMD\tEMO\t5')">🙄 SideEye</button>
+      </div>
+    </div>
+
+    <!-- Now Playing Card Sender -->
+    <div class="card">
+      <p class="heading" style="color: var(--muted);">Send Now Playing Track</p>
+      <input id="trackTitle" placeholder="Song title (e.g. Heather)" />
+      <input id="trackArtist" placeholder="Artist (e.g. Conan Gray)" />
+      <div class="grid-4" style="grid-template-columns: 1fr 1fr;">
+        <button class="btn-blue" onclick="sendTrack(1)">▶ Show Playing</button>
+        <button onclick="sendTrack(0)">⏸ Pause / Clear</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const SVC_UUID  = "4d6f6368-6900-4f4b-8000-000000000001";
+    const WRITE_UUID = "4d6f6368-6900-4f4b-8000-000000000002";
+    const STAT_UUID  = "4d6f6368-6900-4f4b-8000-000000000003";
+
+    let bleDevice = null, writeChar = null, statChar = null;
+    let writeChain = Promise.resolve();
+    let chimeOn = true, lastAlertKey = "", lastAlertTime = 0;
+
+    function setStatus(text, state) {
+      const pill = document.getElementById("statusPill");
+      pill.textContent = "● " + text;
+      pill.className = "pill" + (state ? " " + state : "");
+    }
+
+    async function connectMochi() {
+      if (!navigator.bluetooth) {
+        setStatus("Web Bluetooth unavailable — open via http://localhost in Chrome", "");
+        return;
+      }
+      try {
+        setStatus("Scanning for Mochi…", "scanning");
+        bleDevice = await navigator.bluetooth.requestDevice({
+          filters: [{ services: [SVC_UUID] }, { namePrefix: "Mochi" }],
+          optionalServices: [SVC_UUID]
+        });
+        bleDevice.addEventListener("gattserverdisconnected", () => {
+          writeChar = null;
+          setStatus("Disconnected from Mochi", "");
+        });
+        setStatus("Connecting to GATT…", "scanning");
+        const server = await bleDevice.gatt.connect();
+        const service = await server.getPrimaryService(SVC_UUID);
+        writeChar = await service.getCharacteristic(WRITE_UUID);
+        try {
+          statChar = await service.getCharacteristic(STAT_UUID);
+          await statChar.startNotifications();
+          statChar.addEventListener("characteristicvaluechanged", (e) => {
+            const raw = new TextDecoder().decode(e.target.value);
+            parseStats(raw);
+          });
+        } catch (_) {}
+        setStatus("Connected to " + (bleDevice.name || "Mochi"), "connected");
+        sendCmd("CMD\tSYNC");
+      } catch (err) {
+        setStatus("Cancelled or failed: " + err.message, "");
+      }
+    }
+
+    function sendCmd(payload) {
+      if (!writeChar) return;
+      const data = new TextEncoder().encode(payload);
+      writeChain = writeChain.then(async () => {
+        try {
+          if (writeChar.writeValueWithoutResponse) {
+            await writeChar.writeValueWithoutResponse(data);
+          } else {
+            await writeChar.writeValue(data);
+          }
+        } catch (_) {}
+      });
+    }
+
+    function setPet(idx) {
+      for (let i = 0; i < 4; i++) {
+        document.getElementById("pet" + i).className = (i === idx) ? "btn-active" : "";
+      }
+      sendCmd("CMD\tPET_TYPE\t" + idx);
+    }
+
+    function sendTrack(state) {
+      const t = (document.getElementById("trackTitle").value || "Mochi Radio").replace(/[\t\n]/g, " ");
+      const a = (document.getElementById("trackArtist").value || "Live").replace(/[\t\n]/g, " ");
+      sendCmd(`${state}\t${t}\t${a}\t180\t12`);
+    }
+
+    function toggleChime() {
+      chimeOn = !chimeOn;
+      document.getElementById("btnChime").textContent = chimeOn ? "🔔 Alerts: ON" : "🔕 Alerts: OFF";
+    }
+
+    function playChime() {
+      if (!chimeOn) return;
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(660, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.16);
+        gain.gain.setValueAtTime(0.12, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.26);
+      } catch (_) {}
+    }
+
+    function parseStats(raw) {
+      const p = raw.trim().split("\t");
+      if (p.length < 9 || p[0] !== "STAT") return;
+      const sp = Math.max(0, Math.min(3, parseInt(p[1]) || 0));
+      const mood = p[2];
+      const hung = parseInt(p[3]) || 0;
+      const play = parseInt(p[4]) || 0;
+      const love = parseInt(p[5]) || 0;
+      const angr = parseInt(p[6]) || 0;
+      const fed  = parseInt(p[7]) || 0;
+      const sml  = parseInt(p[8]) || 0;
+
+      const names = ["Mochi (Blob)", "Neko (Cat)", "Bunny", "Robo"];
+      document.getElementById("petTitle").textContent = names[sp];
+      for (let i = 0; i < 4; i++) {
+        document.getElementById("pet" + i).className = (i === sp) ? "btn-active" : "";
+      }
+
+      const moodMap = {
+        DRAWING: "Mood: Live Doodle Mode 🎨",
+        ANGRY: "Mood: Angry 💢 (Tap Blush 3x!)",
+        CRYING: "Mood: Crying 😭 (Needs comfort!)",
+        SAD: "Mood: Sad & Lonely 😢",
+        HUNGRY: "Mood: Hungry 🍙 (Tap Feed!)",
+        LOVE: "Mood: In Love 💖",
+        BLUSH: "Mood: Blushing 😳",
+        SIDE_EYE: "Mood: Pissed Side-Eye 🙄",
+        PLAYING: "Mood: Playtime! ⚽",
+        SLEEPING: "Mood: Sleeping zzzzz 💤",
+        HAPPY: "Mood: Happy 😊"
+      };
+      document.getElementById("moodBadge").textContent = moodMap[mood] || "Mood: Chilling ✨";
+      document.getElementById("countersText").textContent = `Fed: ${fed} • Smiles: ${sml}`;
+
+      setBar("Hung", hung);
+      setBar("Play", play);
+      setBar("Love", love);
+      setBar("Angr", angr);
+
+      let alertMsg = "";
+      let key = "";
+      if (mood === "ANGRY" || angr >= 65) { key = "ANGRY"; alertMsg = `💢 ${names[sp]} is ANGRY! Tap Blush 3 times to calm down.`; }
+      else if (mood === "CRYING") { key = "CRY"; alertMsg = `😭 ${names[sp]} is crying! Tap Blush to comfort.`; }
+      else if (mood === "SAD") { key = "SAD"; alertMsg = `😢 ${names[sp]} feels lonely! Play or pet together.`; }
+      else if (mood === "HUNGRY" || hung <= 20) { key = "HUNG"; alertMsg = `🍙 Time to feed ${names[sp]}! Hunger is at ${hung}%.`; }
+      else if (mood === "LOVE" || love >= 85) { key = "LOVE"; alertMsg = `💖 ${names[sp]} is in love with you (${love}%)!`; }
+
+      const banner = document.getElementById("alertBanner");
+      if (alertMsg) {
+        banner.style.display = "block";
+        banner.textContent = alertMsg;
+        if (key !== lastAlertKey || Date.now() - lastAlertTime > 300000) {
+          lastAlertKey = key;
+          lastAlertTime = Date.now();
+          playChime();
+        }
+      } else {
+        banner.style.display = "none";
+      }
+    }
+
+    function setBar(id, val) {
+      const v = Math.max(0, Math.min(100, val));
+      document.getElementById("bar" + id).style.width = v + "%";
+      document.getElementById("pct" + id).textContent = v + "%";
+    }
+
+    // ================= 128x64 Live Doodle Pad =================
+    const canvas = document.getElementById("oledCanvas");
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = false;
+
+    let eraseMode = false, brushRadius = 1;
+    let drawing = false, lastX = -1, lastY = -1;
+    let strokeQueue = [], flushTimer = null;
+
+    function toggleErase() {
+      eraseMode = !eraseMode;
+      const btn = document.getElementById("btnPen");
+      btn.textContent = eraseMode ? "🧽 Erase" : "✏️ Pen";
+      btn.className = eraseMode ? "btn-pink" : "btn-blue";
+    }
+
+    function toggleSize() {
+      brushRadius = brushRadius === 1 ? 0 : 1;
+      document.getElementById("btnSize").textContent = brushRadius === 1 ? "● Thick" : "• Thin";
+    }
+
+    function clearPad() {
+      strokeQueue = [];
+      clearTimeout(flushTimer);
+      ctx.clearRect(0, 0, 128, 64);
+      sendCmd("DRAW\tCLR");
+    }
+
+    function exitDraw() {
+      flushStrokes();
+      sendCmd("DRAW\tEXIT");
+    }
+
+    function stampPixel(x, y, r, on) {
+      ctx.fillStyle = on ? "#38BDF8" : "#060A12";
+      if (r <= 0) {
+        if (x >= 0 && x < 128 && y >= 0 && y < 64) ctx.fillRect(x, y, 1, 1);
+        return;
+      }
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (dx * dx + dy * dy <= r * r + 1) {
+            const nx = x + dx, ny = y + dy;
+            if (nx >= 0 && nx < 128 && ny >= 0 && ny < 64) ctx.fillRect(nx, ny, 1, 1);
+          }
+        }
+      }
+    }
+
+    function drawLineLocal(x0, y0, x1, y1, r, on) {
+      let dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+      let dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+      let err = dx + dy;
+      while (true) {
+        stampPixel(x0, y0, r, on);
+        if (x0 === x1 && y0 === y1) break;
+        const e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+      }
+    }
+
+    function flushStrokes() {
+      if (!strokeQueue.length) return;
+      const batch = strokeQueue.splice(0, 8).join(";");
+      sendCmd("DRAW\tB\t" + batch);
+      if (strokeQueue.length) {
+        flushTimer = setTimeout(flushStrokes, 24);
+      }
+    }
+
+    function queueSeg(x0, y0, x1, y1) {
+      strokeQueue.push(`${x0},${y0},${x1},${y1},${brushRadius},${eraseMode ? 0 : 1}`);
+      if (strokeQueue.length >= 8) {
+        clearTimeout(flushTimer);
+        flushStrokes();
+      } else {
+        clearTimeout(flushTimer);
+        flushTimer = setTimeout(flushStrokes, 24);
+      }
+    }
+
+    function pointerPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      const x = Math.max(0, Math.min(127, Math.floor(((e.clientX - rect.left) / rect.width) * 128)));
+      const y = Math.max(0, Math.min(63, Math.floor(((e.clientY - rect.top) / rect.height) * 64)));
+      return [x, y];
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      canvas.setPointerCapture(e.pointerId);
+      drawing = true;
+      const [x, y] = pointerPos(e);
+      drawLineLocal(x, y, x, y, brushRadius, !eraseMode);
+      queueSeg(x, y, x, y);
+      lastX = x; lastY = y;
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!drawing) return;
+      const [x, y] = pointerPos(e);
+      if (x !== lastX || y !== lastY) {
+        drawLineLocal(lastX, lastY, x, y, brushRadius, !eraseMode);
+        queueSeg(lastX, lastY, x, y);
+        lastX = x; lastY = y;
+      }
+    });
+
+    canvas.addEventListener("pointerup", () => {
+      drawing = false;
+      clearTimeout(flushTimer);
+      flushStrokes();
+    });
+  </script>
+</body>
+</html>
