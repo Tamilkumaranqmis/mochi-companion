@@ -6,29 +6,45 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.InputFilter
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
+
+    companion object {
+        private const val REQ_PICK_PHOTO = 201
+    }
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -39,9 +55,23 @@ class MainActivity : Activity() {
     private lateinit var moodBadge: TextView
     private lateinit var countersText: TextView
 
+    private lateinit var nameInput: EditText
+    private lateinit var msgInput: EditText
+
     private lateinit var doodlePad: DoodleCanvasView
+    private lateinit var uploadStatusText: TextView
     private lateinit var btnPenMode: Button
     private lateinit var btnBrushSize: Button
+    private lateinit var btnDitherMode: Button
+    private lateinit var photoControlsBox: LinearLayout
+    private lateinit var btnFitMode: Button
+    private lateinit var brightnessSeekBar: SeekBar
+
+    private var loadedBitmap: Bitmap? = null
+    private var useDither = true
+    private var fitCover = true
+    private var brightnessBias = 0
+    private var photoReprocessRunnable: Runnable? = null
 
     private lateinit var barHungerFill: View
     private lateinit var barHungerPct: TextView
@@ -90,6 +120,29 @@ class MainActivity : Activity() {
         return RippleDrawable(ColorStateList.valueOf(Color.parseColor("#40FFFFFF")), shape, null)
     }
 
+    private fun styledInput(hintText: String, maxLen: Int, lines: Int = 1): EditText {
+        return EditText(this).apply {
+            hint = hintText
+            setHintTextColor(colTextSecondary)
+            setTextColor(colTextPrimary)
+            textSize = 14f
+            filters = arrayOf(InputFilter.LengthFilter(maxLen))
+            if (lines > 1) {
+                minLines = lines
+                maxLines = lines + 1
+                gravity = Gravity.TOP or Gravity.START
+            } else {
+                isSingleLine = true
+            }
+            background = GradientDrawable().apply {
+                setColor(colBg)
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), colCardBorder)
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+    }
+
     private fun actionChip(label: String, fillColor: Int, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
@@ -127,14 +180,14 @@ class MainActivity : Activity() {
         }
     }
 
-    // ================= 128x64 Live OLED Doodle Canvas =================
+    // ================= 128x64 Live OLED Doodle & Photo Canvas =================
     inner class DoodleCanvasView(context: Context) : View(context) {
         private val pixels = BooleanArray(128 * 64)
         private val queue = ArrayList<String>()
         private val uiHandler = Handler(Looper.getMainLooper())
 
         var eraseMode = false
-        var brushRadius = 1 // 0 = 1px, 1 = 3px thick OLED stroke
+        var brushRadius = 1
 
         private var lastX = -1
         private var lastY = -1
@@ -165,6 +218,15 @@ class MainActivity : Activity() {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val w = MeasureSpec.getSize(widthMeasureSpec)
             setMeasuredDimension(w, (w / 2).coerceAtLeast(dp(120)))
+        }
+
+        fun setMonoBitmap(mono: BooleanArray) {
+            uiHandler.removeCallbacks(flushRunnable)
+            queue.clear()
+            for (i in 0 until min(pixels.size, mono.size)) {
+                pixels[i] = mono[i]
+            }
+            invalidate()
         }
 
         private fun toOledX(px: Float): Int =
@@ -310,7 +372,6 @@ class MainActivity : Activity() {
             val cellW = w / 128f
             val cellH = h / 64f
 
-            // Subtle 16-pixel grid guides
             for (gx in 16 until 128 step 16) {
                 val x = gx * cellW
                 canvas.drawLine(x, 4f, x, h - 4f, gridPaint)
@@ -320,7 +381,6 @@ class MainActivity : Activity() {
                 canvas.drawLine(4f, y, w - 4f, y, gridPaint)
             }
 
-            // Render active OLED pixels
             for (y in 0 until 64) {
                 val rowOff = y * 128
                 val top = y * cellH
@@ -403,6 +463,7 @@ class MainActivity : Activity() {
 
         window.statusBarColor = colBg
         window.navigationBarColor = colBg
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(colBg)
@@ -439,14 +500,14 @@ class MainActivity : Activity() {
         }
 
         petHeaderTitle = TextView(this).apply {
-            text = "Mochi"
+            text = "Mochi (Blob)"
             textSize = 20f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(colTextPrimary)
         }
 
         moodBadge = TextView(this).apply {
-            text = "Mood: Idle ✨"
+            text = "Mood: Chilling ✨"
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(Color.parseColor("#38BDF8"))
@@ -476,7 +537,100 @@ class MainActivity : Activity() {
         headerCard.addView(statusPill)
         root.addView(headerCard)
 
-        // ================= 2. LIVE DOODLE PAD (STREAMS TO MOCHI OLED) =================
+        // ================= 2. RENAME PET & DISPLAY TYPED MESSAGE =================
+        val textCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg()
+            setPadding(dp(18), dp(16), dp(18), dp(18))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(14)
+            }
+        }
+
+        val textTitle = TextView(this).apply {
+            text = "RENAME PET & DISPLAY MESSAGE"
+            textSize = 11f
+            letterSpacing = 0.08f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.parseColor("#F472B6"))
+        }
+        textCard.addView(textTitle)
+
+        val renameRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+
+        nameInput = styledInput("New pet name (e.g. Mochi, Pixel)", 18, 1).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
+        }
+
+        val btnRename = Button(this).apply {
+            text = "Rename"
+            isAllCaps = false
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(colTextPrimary)
+            background = buttonBg(colPink)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            stateListAnimator = null
+            setOnClickListener {
+                val clean = nameInput.text.toString().replace('\t', ' ').replace('\n', ' ').trim()
+                if (clean.isNotEmpty()) {
+                    MochiListener.petName = clean.take(18)
+                    MochiListener.instance?.sendCommand("CMD\tNAME\t${MochiListener.petName}")
+                    refreshUi()
+                }
+            }
+        }
+        renameRow.addView(nameInput)
+        renameRow.addView(btnRename)
+        textCard.addView(renameRow)
+
+        msgInput = styledInput("Type a note to display on the pet's screen…", 135, 2).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+        textCard.addView(msgInput)
+
+        val msgBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+        msgBtnRow.addView(actionChip("💬 Show on Pet", colBlue) {
+            val clean = msgInput.text.toString().replace('\t', ' ').replace('\n', ' ').trim()
+            if (clean.isNotEmpty()) {
+                MochiListener.instance?.sendCommand("CMD\tMSG\t${clean.take(135)}")
+            }
+        })
+        msgBtnRow.addView(actionChip("✕ Clear Text", colSlateBtn) {
+            msgInput.setText("")
+            MochiListener.instance?.sendCommand("CMD\tMSG_CLR")
+        })
+        textCard.addView(msgBtnRow)
+        root.addView(textCard)
+
+        // ================= 3. LIVE DOODLE PAD & PHOTO UPLOADER =================
         val drawCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -494,20 +648,20 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val drawTitle = TextView(this).apply {
-            text = "LIVE DOODLE PAD"
+            text = "128×64 OLED SCREEN (DRAW / PHOTO)"
             textSize = 11f
             letterSpacing = 0.08f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(Color.parseColor("#38BDF8"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val drawHint = TextView(this).apply {
-            text = "Draws live on OLED"
+        uploadStatusText = TextView(this).apply {
+            text = "Live sync"
             textSize = 12f
             setTextColor(colTextSecondary)
         }
         drawHeadRow.addView(drawTitle)
-        drawHeadRow.addView(drawHint)
+        drawHeadRow.addView(uploadStatusText)
         drawCard.addView(drawHeadRow)
 
         doodlePad = DoodleCanvasView(this).apply {
@@ -542,6 +696,9 @@ class MainActivity : Activity() {
         }
 
         val btnClearDraw = actionChip("🗑️ Clear", colRed) {
+            loadedBitmap = null
+            photoControlsBox.visibility = View.GONE
+            uploadStatusText.text = "Live sync"
             doodlePad.clearCanvas()
         }
 
@@ -554,9 +711,102 @@ class MainActivity : Activity() {
         drawToolsRow.addView(btnClearDraw)
         drawToolsRow.addView(btnExitDraw)
         drawCard.addView(drawToolsRow)
+
+        // Photo Upload + Dither Toggle Row
+        val photoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+        photoRow.addView(actionChip("🖼️ Upload Photo", colPurple) {
+            val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "image/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            startActivityForResult(Intent.createChooser(pick, "Choose Photo for Pet"), REQ_PICK_PHOTO)
+        })
+        btnDitherMode = actionChip("✨ Style: Dither", colSlateBtn) {
+            useDither = !useDither
+            btnDitherMode.text = if (useDither) "✨ Style: Dither" else "🌓 Style: Sharp"
+            if (loadedBitmap != null) schedulePhotoProcess()
+        }
+        photoRow.addView(btnDitherMode)
+        drawCard.addView(photoRow)
+
+        // Photo Fit & Brightness Controls (shown after picking a photo)
+        photoControlsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(colBg)
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), colCardBorder)
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+
+        val fitHeadRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val brightLbl = TextView(this).apply {
+            text = "Brightness / Contrast"
+            textSize = 12f
+            setTextColor(colTextSecondary)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        btnFitMode = Button(this).apply {
+            text = "Fit: Cover"
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(colTextPrimary)
+            background = buttonBg(colSlateBtn)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            stateListAnimator = null
+            setOnClickListener {
+                fitCover = !fitCover
+                text = if (fitCover) "Fit: Cover" else "Fit: Whole"
+                if (loadedBitmap != null) schedulePhotoProcess()
+            }
+        }
+        fitHeadRow.addView(brightLbl)
+        fitHeadRow.addView(btnFitMode)
+        photoControlsBox.addView(fitHeadRow)
+
+        brightnessSeekBar = SeekBar(this).apply {
+            max = 180
+            progress = 90 // maps to bias 0 (-90..+90)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(6)
+            }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    brightnessBias = progress - 90
+                    if (fromUser && loadedBitmap != null) schedulePhotoProcess()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        photoControlsBox.addView(brightnessSeekBar)
+        drawCard.addView(photoControlsBox)
+
         root.addView(drawCard)
 
-        // ================= 3. LIVE TAMAGOTCHI STAT BARS =================
+        // ================= 4. LIVE TAMAGOTCHI STAT BARS =================
         val statsCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -618,7 +868,7 @@ class MainActivity : Activity() {
         statsCard.addView(careRow)
         root.addView(statsCard)
 
-        // ================= 4. CHOOSE PET SPECIES =================
+        // ================= 5. CHOOSE PET APPEARANCE =================
         val petSelectCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -631,7 +881,7 @@ class MainActivity : Activity() {
             }
         }
         val petSelectTitle = TextView(this).apply {
-            text = "CHOOSE YOUR PET"
+            text = "CHOOSE PET APPEARANCE"
             textSize = 11f
             letterSpacing = 0.08f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -648,7 +898,7 @@ class MainActivity : Activity() {
                 topMargin = dp(10)
             }
         }
-        val speciesLabels = listOf("🫧 Mochi", "🐱 Neko", "🐰 Bunny", "🤖 Robo")
+        val speciesLabels = listOf("🫧 Blob", "🐱 Neko", "🐰 Bunny", "🤖 Robo")
         petButtons.clear()
         speciesLabels.forEachIndexed { idx, label ->
             val btn = actionChip(label, colSlateBtn) {
@@ -662,7 +912,7 @@ class MainActivity : Activity() {
         petSelectCard.addView(petRow)
         root.addView(petSelectCard)
 
-        // ================= 5. EMOTIONS DECK =================
+        // ================= 6. EMOTIONS DECK =================
         val emoCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -710,7 +960,7 @@ class MainActivity : Activity() {
         emoCard.addView(emoRow2)
         root.addView(emoCard)
 
-        // ================= 6. PERMISSIONS & CONNECTION =================
+        // ================= 7. PERMISSIONS & CONNECTION =================
         val setupCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -762,6 +1012,130 @@ class MainActivity : Activity() {
         setContentView(scroll)
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_PHOTO && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val decoded = decodeSampledBitmap(uri, 384, 384) ?: return
+            loadedBitmap = decoded
+            photoControlsBox.visibility = View.VISIBLE
+            processAndUploadPhoto()
+        }
+    }
+
+    private fun decodeSampledBitmap(uri: Uri, reqW: Int, reqH: Int): Bitmap? {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            var inSample = 1
+            if (opts.outHeight > reqH || opts.outWidth > reqW) {
+                val halfH = opts.outHeight / 2
+                val halfW = opts.outWidth / 2
+                while ((halfH / inSample) >= reqH && (halfW / inSample) >= reqW) {
+                    inSample *= 2
+                }
+            }
+            val decOpts = BitmapFactory.Options().apply { inSampleSize = inSample }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decOpts) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun schedulePhotoProcess() {
+        photoReprocessRunnable?.let { handler.removeCallbacks(it) }
+        val r = Runnable { processAndUploadPhoto() }
+        photoReprocessRunnable = r
+        handler.postDelayed(r, 140L)
+    }
+
+    private fun processAndUploadPhoto() {
+        val src = loadedBitmap ?: return
+        val scaled = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888)
+        val c = Canvas(scaled)
+        c.drawColor(Color.BLACK)
+
+        val scaleX = 128f / src.width.coerceAtLeast(1)
+        val scaleY = 64f / src.height.coerceAtLeast(1)
+        val scale = if (fitCover) max(scaleX, scaleY) else min(scaleX, scaleY)
+        val drawW = src.width * scale
+        val drawH = src.height * scale
+        val left = (128f - drawW) / 2f
+        val top = (64f - drawH) / 2f
+
+        val dstRect = RectF(left, top, left + drawW, top + drawH)
+        val srcRect = Rect(0, 0, src.width, src.height)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        c.drawBitmap(src, srcRect, dstRect, paint)
+
+        val argb = IntArray(128 * 64)
+        scaled.getPixels(argb, 0, 128, 0, 0, 128, 64)
+        scaled.recycle()
+
+        val gray = FloatArray(128 * 64)
+        for (i in 0 until 128 * 64) {
+            val px = argb[i]
+            val r = (px shr 16) and 0xFF
+            val g = (px shr 8) and 0xFF
+            val b = px and 0xFF
+            val lum = 0.299f * r + 0.587f * g + 0.114f * b + brightnessBias
+            gray[i] = lum.coerceIn(0f, 255f)
+        }
+
+        val mono = BooleanArray(128 * 64)
+        if (useDither) {
+            for (y in 0 until 64) {
+                for (x in 0 until 128) {
+                    val idx = y * 128 + x
+                    val oldVal = gray[idx]
+                    val newVal = if (oldVal >= 128f) 255f else 0f
+                    mono[idx] = newVal > 0f
+                    val err = oldVal - newVal
+                    if (x + 1 < 128) gray[idx + 1] += err * (7f / 16f)
+                    if (y + 1 < 64) {
+                        if (x > 0) gray[idx + 127] += err * (3f / 16f)
+                        gray[idx + 128] += err * (5f / 16f)
+                        if (x + 1 < 128) gray[idx + 129] += err * (1f / 16f)
+                    }
+                }
+            }
+        } else {
+            for (i in 0 until 128 * 64) {
+                mono[i] = gray[i] >= 128f
+            }
+        }
+
+        doodlePad.setMonoBitmap(mono)
+
+        val xbm = ByteArray(1024)
+        for (y in 0 until 64) {
+            for (x in 0 until 128) {
+                if (mono[y * 128 + x]) {
+                    val byteIdx = y * 16 + (x shr 3)
+                    xbm[byteIdx] = (xbm[byteIdx].toInt() or (1 shl (x and 7))).toByte()
+                }
+            }
+        }
+
+        val packets = ArrayList<String>(16)
+        for (offset in 0 until 1024 step 64) {
+            val sb = StringBuilder(128)
+            for (j in 0 until 64) {
+                sb.append(String.format(Locale.US, "%02x", xbm[offset + j].toInt() and 0xFF))
+            }
+            packets.add("IMG\t$offset\t$sb")
+        }
+
+        val listener = MochiListener.instance
+        if (listener == null) {
+            uploadStatusText.text = "Preview ready (connect pet)"
+        } else {
+            uploadStatusText.text = "Photo sent to OLED ✓"
+            listener.sendCommands(packets)
+        }
+    }
+
     private fun updateBar(fillView: View, pctView: TextView, pct: Int) {
         val clamped = pct.coerceIn(0, 100)
         pctView.text = "$clamped%"
@@ -805,8 +1179,9 @@ class MainActivity : Activity() {
 
     private fun refreshUi() {
         val speciesIdx = MochiListener.petSpecies.coerceIn(0, 3)
-        val petNames = listOf("Mochi (Blob)", "Neko (Cat)", "Bunny", "Robo")
-        petHeaderTitle.text = petNames[speciesIdx]
+        val speciesNames = listOf("Blob", "Neko", "Bunny", "Robo")
+        val displayName = MochiListener.petName.ifBlank { "Mochi" }
+        petHeaderTitle.text = "$displayName (${speciesNames[speciesIdx]})"
 
         petButtons.forEachIndexed { idx, btn ->
             btn.background = buttonBg(
@@ -816,7 +1191,8 @@ class MainActivity : Activity() {
         }
 
         val (moodLabel, moodCol) = when (MochiListener.currentMood) {
-            "DRAWING" -> Pair("Mood: Live Doodle Mode 🎨", Color.parseColor("#38BDF8"))
+            "DRAWING" -> Pair("Mood: Photo / Doodle Mode 🎨", Color.parseColor("#38BDF8"))
+            "MESSAGE" -> Pair("Mood: Displaying Note 💬", Color.parseColor("#F472B6"))
             "ANGRY" -> Pair("Mood: Angry 💢 (Blush 3x to calm!)", Color.parseColor("#FB7185"))
             "CRYING" -> Pair("Mood: Crying 😭 (Needs comfort!)", Color.parseColor("#60A5FA"))
             "SAD" -> Pair("Mood: Sad & Lonely 😢", Color.parseColor("#93C5FD"))
@@ -853,7 +1229,7 @@ class MainActivity : Activity() {
         val st = MochiListener.status
         statusText.text = st
         val (pillFill, accentCol) = when {
-            st.contains("Connected to Mochi", ignoreCase = true) ->
+            st.contains("Connected to", ignoreCase = true) ->
                 Pair(Color.parseColor("#064E3B"), Color.parseColor("#34D399"))
             st.contains("Looking", ignoreCase = true) || st.contains("Found", ignoreCase = true) || st.contains("setting up", ignoreCase = true) ->
                 Pair(Color.parseColor("#172554"), Color.parseColor("#60A5FA"))
