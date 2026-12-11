@@ -31,6 +31,7 @@ import android.os.Looper
 import android.os.ParcelUuid
 import android.service.notification.NotificationListenerService
 import java.nio.charset.StandardCharsets
+import java.util.ArrayDeque
 import java.util.UUID
 
 class MochiListener : NotificationListenerService() {
@@ -39,6 +40,7 @@ class MochiListener : NotificationListenerService() {
         var instance: MochiListener? = null
 
         @Volatile var status: String = "Starting…"
+        @Volatile var petName: String = "Mochi"
         @Volatile var petSpecies: Int = 0
         @Volatile var currentMood: String = "IDLE"
         @Volatile var hungerPct: Int = 100
@@ -61,6 +63,9 @@ class MochiListener : NotificationListenerService() {
     private var mediaChar: BluetoothGattCharacteristic? = null
     private var scanning = false
     private var connected = false
+
+    private val writeQueue = ArrayDeque<String>()
+    private var drainingQueue = false
 
     private var sessionMgr: MediaSessionManager? = null
     private var activeController: MediaController? = null
@@ -111,12 +116,46 @@ class MochiListener : NotificationListenerService() {
 
     fun sendCommand(cmd: String) {
         handler.post {
-            writePayload(cmd)
+            if (writeQueue.size > 64) writeQueue.clear()
+            writeQueue.addLast(cmd)
+            scheduleDrain()
+        }
+    }
+
+    fun sendCommands(cmds: List<String>) {
+        handler.post {
+            writeQueue.clear()
+            for (c in cmds) {
+                writeQueue.addLast(c)
+            }
+            scheduleDrain()
+        }
+    }
+
+    private fun scheduleDrain() {
+        if (drainingQueue || writeQueue.isEmpty()) return
+        drainingQueue = true
+        handler.post(drainRunnable)
+    }
+
+    private val drainRunnable = object : Runnable {
+        override fun run() {
+            val next = writeQueue.pollFirst()
+            if (next == null) {
+                drainingQueue = false
+                return
+            }
+            writePayloadNow(next)
+            if (writeQueue.isNotEmpty()) {
+                handler.postDelayed(this, 28L)
+            } else {
+                drainingQueue = false
+            }
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun writePayload(payload: String) {
+    private fun writePayloadNow(payload: String) {
         val g = gatt ?: return
         val ch = mediaChar ?: return
         if (!connected || !hasBtPerms()) return
@@ -140,6 +179,8 @@ class MochiListener : NotificationListenerService() {
     private fun closeGatt() {
         connected = false
         mediaChar = null
+        writeQueue.clear()
+        drainingQueue = false
         try {
             gatt?.disconnect()
             gatt?.close()
@@ -166,7 +207,7 @@ class MochiListener : NotificationListenerService() {
             return
         }
 
-        status = "Looking for Mochi…"
+        status = "Looking for $petName…"
         scanning = true
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -203,7 +244,7 @@ class MochiListener : NotificationListenerService() {
 
             if (hasUuid || name.equals("Mochi", ignoreCase = true) || name.equals("Mochi2", ignoreCase = true)) {
                 stopScan()
-                status = "Found Mochi, setting up…"
+                status = "Found pet, setting up…"
                 gatt = device.connectGatt(this@MochiListener, false, gattCb, BluetoothDevice.TRANSPORT_LE)
             }
         }
@@ -218,11 +259,13 @@ class MochiListener : NotificationListenerService() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(g: BluetoothGatt, st: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                status = "Found Mochi, setting up…"
+                status = "Found pet, setting up…"
                 g.requestMtu(185)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connected = false
                 mediaChar = null
+                writeQueue.clear()
+                drainingQueue = false
                 g.close()
                 if (gatt == g) gatt = null
                 status = "Disconnected — retrying…"
@@ -243,7 +286,7 @@ class MochiListener : NotificationListenerService() {
             if (ch != null) {
                 mediaChar = ch
                 connected = true
-                status = "Connected to Mochi"
+                status = "Connected to $petName"
 
                 if (stCh != null) {
                     g.setCharacteristicNotification(stCh, true)
@@ -260,7 +303,7 @@ class MochiListener : NotificationListenerService() {
                         return
                     }
                 }
-                writePayload("CMD\tSYNC")
+                sendCommand("CMD\tSYNC")
                 handler.postDelayed({ pushCurrentTrack() }, 150)
             } else {
                 status = "Mochi service not found"
@@ -268,7 +311,7 @@ class MochiListener : NotificationListenerService() {
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            writePayload("CMD\tSYNC")
+            sendCommand("CMD\tSYNC")
             handler.postDelayed({ pushCurrentTrack() }, 150)
         }
 
@@ -296,7 +339,7 @@ class MochiListener : NotificationListenerService() {
     }
 
     private fun handleStatPacket(raw: String) {
-        // Format: STAT\tspecies\tmood\thung\tplay\tlove\tangr\tfed\tsmiles
+        // Format: STAT\tspecies\tmood\thung\tplay\tlove\tangr\tfed\tsmiles\tpetName
         val parts = raw.trim().split('\t')
         if (parts.size < 9 || parts[0] != "STAT") return
 
@@ -308,34 +351,34 @@ class MochiListener : NotificationListenerService() {
         angerPct = parts[6].toIntOrNull() ?: angerPct
         fedCount = parts[7].toIntOrNull() ?: fedCount
         smileCount = parts[8].toIntOrNull() ?: smileCount
+        if (parts.size >= 10 && parts[9].isNotBlank()) {
+            petName = parts[9].trim()
+        }
+        if (connected) {
+            status = "Connected to $petName"
+        }
 
         evaluateReminders()
     }
 
     private fun evaluateReminders() {
-        val petName = when (petSpecies) {
-            1 -> "Neko"
-            2 -> "Bunny"
-            3 -> "Robo"
-            else -> "Mochi"
-        }
+        val name = petName.ifBlank { "Mochi" }
 
         val (alertKey, title, body) = when {
             currentMood == "ANGRY" || angerPct >= 65 ->
-                Triple("ANGRY", "💢 $petName is ANGRY!", "Long-press or tap Blush 3 times in the app to calm $petName down!")
+                Triple("ANGRY", "💢 $name is ANGRY!", "Tap Blush 3 times in the app to calm $name down!")
             currentMood == "CRYING" ->
-                Triple("CRYING", "😭 $petName is crying!", "$petName feels forgotten. Open the app to comfort and pet it.")
+                Triple("CRYING", "😭 $name is crying!", "$name feels forgotten. Open the app to comfort and pet it.")
             currentMood == "SAD" ->
-                Triple("SAD", "😢 $petName feels sad & lonely", "Spend some playtime or send a cuddle to cheer $petName up.")
+                Triple("SAD", "😢 $name feels sad & lonely", "Spend some playtime or send a cuddle to cheer $name up.")
             currentMood == "HUNGRY" || hungerPct <= 20 ->
-                Triple("HUNGRY", "🍙 Time to feed $petName!", "Hunger is down to $hungerPct%. Tap Feed before $petName gets grumpy!")
+                Triple("HUNGRY", "🍙 Time to feed $name!", "Hunger is down to $hungerPct%. Tap Feed before $name gets grumpy!")
             currentMood == "LOVE" || lovePct >= 85 ->
-                Triple("LOVE", "💖 $petName is in love with you!", "Affection reached $lovePct%! Your pet adores you right now.")
+                Triple("LOVE", "💖 $name is in love with you!", "Affection reached $lovePct%! Your pet adores you right now.")
             else -> return
         }
 
         val now = System.currentTimeMillis()
-        // Notify immediately on new mood change, or repeat reminder every 10 minutes
         if (alertKey != lastAlertMood || (now - lastAlertTimeMs > 600_000L)) {
             lastAlertMood = alertKey
             lastAlertTimeMs = now
@@ -442,6 +485,6 @@ class MochiListener : NotificationListenerService() {
         val durSec = (meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L) / 1000.0
         val posSec = (pb?.position ?: 0L) / 1000.0
 
-        writePayload("$stateNum\t$title\t$artist\t$durSec\t$posSec")
+        writePayloadNow("$stateNum\t$title\t$artist\t$durSec\t$posSec")
     }
 }
