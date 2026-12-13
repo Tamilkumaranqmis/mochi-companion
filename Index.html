@@ -68,7 +68,7 @@
       font-size: 13px;
       font-weight: 600;
     }
-    button {
+    button, .file-btn {
       border: none;
       border-radius: 12px;
       color: var(--text);
@@ -77,9 +77,11 @@
       padding: 11px 10px;
       cursor: pointer;
       background: var(--slate);
+      text-align: center;
+      display: inline-block;
       transition: transform 0.06s ease, opacity 0.15s ease;
     }
-    button:active { transform: scale(0.97); }
+    button:active, .file-btn:active { transform: scale(0.97); }
     .btn-full { width: 100%; font-size: 14px; padding: 12px; margin-top: 10px; }
     .btn-blue { background: var(--blue); }
     .btn-pink { background: var(--pink); }
@@ -88,6 +90,8 @@
     .btn-red { background: var(--red); }
     .btn-purple { background: var(--purple); }
     .btn-active { background: var(--blue); outline: 1px solid #60A5FA; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
     .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
     canvas {
       width: 100%;
@@ -109,7 +113,7 @@
     }
     .fill { height: 100%; width: 50%; border-radius: 6px; transition: width 0.25s ease; }
     .pct { width: 38px; text-align: right; font-size: 12px; color: var(--muted); }
-    input {
+    input[type="text"], textarea {
       width: 100%;
       background: #0B0F1A;
       border: 1px solid var(--border);
@@ -117,7 +121,40 @@
       color: var(--text);
       padding: 10px 12px;
       font-size: 13px;
-      margin-bottom: 8px;
+      font-family: inherit;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--sky);
+      margin: 4px 0 8px 0;
+    }
+    .slider-box {
+      margin-top: 10px;
+      padding: 12px;
+      background: #0B0F1A;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    .slider-lbl {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .paste-zone {
+      margin-top: 8px;
+      padding: 9px 12px;
+      border: 1px dashed #38BDF8;
+      border-radius: 10px;
+      background: #081224;
+      color: #BAE6FD;
+      font-size: 12px;
+      text-align: center;
+      outline: none;
+    }
+    .paste-zone:focus {
+      border-style: solid;
+      background: #0C1B36;
     }
   </style>
 </head>
@@ -138,18 +175,79 @@
 
     <div class="alert-banner" id="alertBanner"></div>
 
-    <!-- Live 128x64 Doodle Pad -->
+    <!-- Rename Pet & Display Typed Message -->
+    <div class="card">
+      <p class="heading" style="color: #F472B6;">Rename Pet & Display Message</p>
+      <div class="row" style="margin-bottom: 10px;">
+        <input type="text" id="petNameInput" maxlength="18" placeholder="New pet name (e.g. Mochi, Pixel)" />
+        <button class="btn-pink" style="white-space: nowrap; padding: 10px 14px;" onclick="renamePet()">Rename</button>
+      </div>
+      <textarea id="msgInput" rows="2" maxlength="135" placeholder="Type a note to display on the pet's screen…"></textarea>
+      <div class="grid-2" style="margin-top: 8px;">
+        <button class="btn-blue" onclick="sendTypedMsg()">💬 Show on Pet</button>
+        <button onclick="clearTypedMsg()">✕ Clear Text</button>
+      </div>
+    </div>
+
+    <!-- Live 128x64 Doodle Pad & Paste / Scale GIF / Photo -->
     <div class="card">
       <div class="row space-between" style="margin-bottom: 8px;">
-        <span class="heading" style="color: var(--sky); margin: 0;">Live Doodle Pad (128×64 OLED)</span>
-        <span style="font-size: 12px; color: var(--muted);">Draw with finger</span>
+        <span class="heading" style="color: var(--sky); margin: 0;">128×64 OLED Screen (Paste / Scale GIF)</span>
+        <span style="font-size: 12px; color: var(--muted);" id="uploadStatus">Live sync</span>
       </div>
       <canvas id="oledCanvas" width="128" height="64"></canvas>
+
       <div class="grid-4" style="margin-top: 10px;">
         <button id="btnPen" class="btn-blue" onclick="toggleErase()">✏️ Pen</button>
         <button id="btnSize" onclick="toggleSize()">● Thick</button>
         <button class="btn-red" onclick="clearPad()">🗑️ Clear</button>
         <button class="btn-emerald" onclick="exitDraw()">👀 Face</button>
+      </div>
+
+      <div class="grid-3" style="margin-top: 10px;">
+        <button class="btn-pink" onclick="pasteFromClipboard()">📋 Paste GIF</button>
+        <label class="file-btn btn-purple" for="photoInput">🎞️ Pick File</label>
+        <input type="file" id="photoInput" accept="image/*" style="display: none;" onchange="handleMediaFile(event)" />
+        <button id="btnDither" onclick="toggleDither()">✨ Dither</button>
+      </div>
+
+      <div class="paste-zone" id="pasteZone" contenteditable="true" spellcheck="false">
+        Tap here &amp; press <b>Paste</b> (or Ctrl+V) to paste any GIF, sticker, or image
+      </div>
+
+      <!-- Interactive Scale, Position & Brightness Controls -->
+      <div class="slider-box" id="photoControls" style="display: none;">
+        <div class="row space-between" style="margin-bottom: 8px;">
+          <span style="font-size: 11px; color: var(--sky); font-weight: 600;">Pinch or drag preview to scale &amp; move</span>
+          <div class="row" style="gap: 6px;">
+            <button style="padding: 4px 9px; font-size: 11px;" id="btnFit" onclick="toggleFit()">Fit: Whole</button>
+            <button style="padding: 4px 9px; font-size: 11px;" onclick="resetTransform()">Reset</button>
+          </div>
+        </div>
+
+        <div class="slider-lbl">
+          <span>Scale (Zoom)</span>
+          <span id="zoomValText">100%</span>
+        </div>
+        <input type="range" id="zoomSlider" min="40" max="350" value="100" oninput="onTransformSlider()" />
+
+        <div class="slider-lbl">
+          <span>Horizontal Position (Left / Right)</span>
+          <span id="panXValText">0 px</span>
+        </div>
+        <input type="range" id="panXSlider" min="-96" max="96" value="0" oninput="onTransformSlider()" />
+
+        <div class="slider-lbl">
+          <span>Vertical Position (Up / Down)</span>
+          <span id="panYValText">0 px</span>
+        </div>
+        <input type="range" id="panYSlider" min="-64" max="64" value="0" oninput="onTransformSlider()" />
+
+        <div class="slider-lbl">
+          <span>Brightness / Contrast</span>
+          <span id="threshValText">0</span>
+        </div>
+        <input type="range" id="threshSlider" min="-90" max="90" value="0" oninput="onTransformSlider()" />
       </div>
     </div>
 
@@ -189,9 +287,9 @@
 
     <!-- Choose Pet Species -->
     <div class="card">
-      <p class="heading" style="color: #34D399;">Choose Your Pet</p>
+      <p class="heading" style="color: #34D399;">Choose Pet Appearance</p>
       <div class="grid-4">
-        <button id="pet0" class="btn-active" onclick="setPet(0)">🫧 Mochi</button>
+        <button id="pet0" class="btn-active" onclick="setPet(0)">🫧 Blob</button>
         <button id="pet1" onclick="setPet(1)">🐱 Neko</button>
         <button id="pet2" onclick="setPet(2)">🐰 Bunny</button>
         <button id="pet3" onclick="setPet(3)">🤖 Robo</button>
@@ -200,17 +298,17 @@
 
     <!-- Trigger Emotions -->
     <div class="card">
-      <p class="heading" style="color: #FF6B9D;">Trigger Emotions</p>
+      <p class="heading" style="color: #FF6B9D;">Trigger Emotions &amp; Cat GIF</p>
       <div class="grid-4">
+        <button class="btn-pink" onclick="sendCmd('CMD\tEMO\t10')">🐱 Cat GIF</button>
         <button onclick="sendCmd('CMD\tEMO\t0')">😊 Happy</button>
         <button onclick="sendCmd('CMD\tEMO\t1')">😍 Love</button>
         <button onclick="sendCmd('CMD\tEMO\t9')">😂 Laugh</button>
-        <button onclick="sendCmd('CMD\tEMO\t8')">😳 Shy</button>
       </div>
       <div class="grid-4" style="margin-top: 8px;">
+        <button onclick="sendCmd('CMD\tEMO\t8')">😳 Shy</button>
         <button onclick="sendCmd('CMD\tEMO\t2')">😢 Sad</button>
         <button onclick="sendCmd('CMD\tEMO\t3')">💢 Angry</button>
-        <button onclick="sendCmd('CMD\tEMO\t4')">😭 Cry</button>
         <button onclick="sendCmd('CMD\tEMO\t5')">🙄 SideEye</button>
       </div>
     </div>
@@ -218,9 +316,9 @@
     <!-- Now Playing Card Sender -->
     <div class="card">
       <p class="heading" style="color: var(--muted);">Send Now Playing Track</p>
-      <input id="trackTitle" placeholder="Song title (e.g. Heather)" />
-      <input id="trackArtist" placeholder="Artist (e.g. Conan Gray)" />
-      <div class="grid-4" style="grid-template-columns: 1fr 1fr;">
+      <input type="text" id="trackTitle" placeholder="Song title (e.g. Heather)" style="margin-bottom: 8px;" />
+      <input type="text" id="trackArtist" placeholder="Artist (e.g. Conan Gray)" style="margin-bottom: 8px;" />
+      <div class="grid-2">
         <button class="btn-blue" onclick="sendTrack(1)">▶ Show Playing</button>
         <button onclick="sendTrack(0)">⏸ Pause / Clear</button>
       </div>
@@ -228,13 +326,14 @@
   </div>
 
   <script>
-    const SVC_UUID  = "4d6f6368-6900-4f4b-8000-000000000001";
+    const SVC_UUID   = "4d6f6368-6900-4f4b-8000-000000000001";
     const WRITE_UUID = "4d6f6368-6900-4f4b-8000-000000000002";
     const STAT_UUID  = "4d6f6368-6900-4f4b-8000-000000000003";
 
     let bleDevice = null, writeChar = null, statChar = null;
     let writeChain = Promise.resolve();
     let chimeOn = true, lastAlertKey = "", lastAlertTime = 0;
+    let currentPetName = "Mochi";
 
     function setStatus(text, state) {
       const pill = document.getElementById("statusPill");
@@ -244,18 +343,18 @@
 
     async function connectMochi() {
       if (!navigator.bluetooth) {
-        setStatus("Web Bluetooth unavailable — open via http://localhost in Chrome", "");
+        setStatus("Web Bluetooth unavailable — use Chrome or Bluefy", "");
         return;
       }
       try {
-        setStatus("Scanning for Mochi…", "scanning");
+        setStatus("Scanning for pet…", "scanning");
         bleDevice = await navigator.bluetooth.requestDevice({
           filters: [{ services: [SVC_UUID] }, { namePrefix: "Mochi" }],
           optionalServices: [SVC_UUID]
         });
         bleDevice.addEventListener("gattserverdisconnected", () => {
           writeChar = null;
-          setStatus("Disconnected from Mochi", "");
+          setStatus("Disconnected from " + currentPetName, "");
         });
         setStatus("Connecting to GATT…", "scanning");
         const server = await bleDevice.gatt.connect();
@@ -269,7 +368,7 @@
             parseStats(raw);
           });
         } catch (_) {}
-        setStatus("Connected to " + (bleDevice.name || "Mochi"), "connected");
+        setStatus("Connected to " + currentPetName, "connected");
         sendCmd("CMD\tSYNC");
       } catch (err) {
         setStatus("Cancelled or failed: " + err.message, "");
@@ -277,7 +376,7 @@
     }
 
     function sendCmd(payload) {
-      if (!writeChar) return;
+      if (!writeChar) return Promise.resolve();
       const data = new TextEncoder().encode(payload);
       writeChain = writeChain.then(async () => {
         try {
@@ -288,6 +387,25 @@
           }
         } catch (_) {}
       });
+      return writeChain;
+    }
+
+    function renamePet() {
+      const raw = document.getElementById("petNameInput").value.replace(/[\t\n\r]/g, " ").trim();
+      if (!raw) return;
+      currentPetName = raw.slice(0, 18);
+      sendCmd("CMD\tNAME\t" + currentPetName);
+    }
+
+    function sendTypedMsg() {
+      const raw = document.getElementById("msgInput").value.replace(/[\t\n\r]/g, " ").trim();
+      if (!raw) return;
+      sendCmd("CMD\tMSG\t" + raw.slice(0, 135));
+    }
+
+    function clearTypedMsg() {
+      document.getElementById("msgInput").value = "";
+      sendCmd("CMD\tMSG_CLR");
     }
 
     function setPet(idx) {
@@ -329,7 +447,7 @@
     function parseStats(raw) {
       const p = raw.trim().split("\t");
       if (p.length < 9 || p[0] !== "STAT") return;
-      const sp = Math.max(0, Math.min(3, parseInt(p[1]) || 0));
+      const sp   = Math.max(0, Math.min(3, parseInt(p[1]) || 0));
       const mood = p[2];
       const hung = parseInt(p[3]) || 0;
       const play = parseInt(p[4]) || 0;
@@ -337,15 +455,23 @@
       const angr = parseInt(p[6]) || 0;
       const fed  = parseInt(p[7]) || 0;
       const sml  = parseInt(p[8]) || 0;
+      if (p.length >= 10 && p[9]) {
+        currentPetName = p[9];
+      }
 
-      const names = ["Mochi (Blob)", "Neko (Cat)", "Bunny", "Robo"];
-      document.getElementById("petTitle").textContent = names[sp];
+      const speciesNames = ["Blob", "Neko", "Bunny", "Robo"];
+      document.getElementById("petTitle").textContent = `${currentPetName} (${speciesNames[sp]})`;
+      if (writeChar) {
+        setStatus("Connected to " + currentPetName, "connected");
+      }
       for (let i = 0; i < 4; i++) {
         document.getElementById("pet" + i).className = (i === sp) ? "btn-active" : "";
       }
 
       const moodMap = {
-        DRAWING: "Mood: Live Doodle Mode 🎨",
+        GIF: "Mood: Playing Animated GIF 🎞️",
+        DRAWING: "Mood: Photo / Doodle Mode 🎨",
+        MESSAGE: "Mood: Displaying Note 💬",
         ANGRY: "Mood: Angry 💢 (Tap Blush 3x!)",
         CRYING: "Mood: Crying 😭 (Needs comfort!)",
         SAD: "Mood: Sad & Lonely 😢",
@@ -367,11 +493,11 @@
 
       let alertMsg = "";
       let key = "";
-      if (mood === "ANGRY" || angr >= 65) { key = "ANGRY"; alertMsg = `💢 ${names[sp]} is ANGRY! Tap Blush 3 times to calm down.`; }
-      else if (mood === "CRYING") { key = "CRY"; alertMsg = `😭 ${names[sp]} is crying! Tap Blush to comfort.`; }
-      else if (mood === "SAD") { key = "SAD"; alertMsg = `😢 ${names[sp]} feels lonely! Play or pet together.`; }
-      else if (mood === "HUNGRY" || hung <= 20) { key = "HUNG"; alertMsg = `🍙 Time to feed ${names[sp]}! Hunger is at ${hung}%.`; }
-      else if (mood === "LOVE" || love >= 85) { key = "LOVE"; alertMsg = `💖 ${names[sp]} is in love with you (${love}%)!`; }
+      if (mood === "ANGRY" || angr >= 65) { key = "ANGRY"; alertMsg = `💢 ${currentPetName} is ANGRY! Tap Blush 3 times to calm down.`; }
+      else if (mood === "CRYING") { key = "CRY"; alertMsg = `😭 ${currentPetName} is crying! Tap Blush to comfort.`; }
+      else if (mood === "SAD") { key = "SAD"; alertMsg = `😢 ${currentPetName} feels lonely! Play or pet together.`; }
+      else if (mood === "HUNGRY" || hung <= 20) { key = "HUNG"; alertMsg = `🍙 Time to feed ${currentPetName}! Hunger is at ${hung}%.`; }
+      else if (mood === "LOVE" || love >= 85) { key = "LOVE"; alertMsg = `💖 ${currentPetName} is in love with you (${love}%)!`; }
 
       const banner = document.getElementById("alertBanner");
       if (alertMsg) {
@@ -393,7 +519,7 @@
       document.getElementById("pct" + id).textContent = v + "%";
     }
 
-    // ================= 128x64 Live Doodle Pad =================
+    // ================= 128x64 Live Doodle Pad, Paste GIF & Interactive Scaling =================
     const canvas = document.getElementById("oledCanvas");
     const ctx = canvas.getContext("2d");
     ctx.imageSmoothingEnabled = false;
@@ -401,6 +527,347 @@
     let eraseMode = false, brushRadius = 1;
     let drawing = false, lastX = -1, lastY = -1;
     let strokeQueue = [], flushTimer = null;
+
+    let rawFrames = [];
+    let processedCache = [];
+    let useDither = true;
+    let fitCover = false;
+    let userZoom = 1.0;
+    let userPanX = 0;
+    let userPanY = 0;
+    let brightnessBias = 0;
+
+    let uploadDebounce = null;
+    let previewAnimTimer = null;
+    let previewFrameIdx = 0;
+
+    // Touch pinch & drag state on canvas when media is loaded
+    const activePointers = new Map();
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1.0;
+    let dragStartX = 0;
+    let dragStartY = 0;
+
+    function stopPreviewAnim() {
+      if (previewAnimTimer) {
+        clearInterval(previewAnimTimer);
+        previewAnimTimer = null;
+      }
+    }
+
+    function syncTransformUi() {
+      const zPct = Math.round(userZoom * 100);
+      document.getElementById("zoomSlider").value = zPct;
+      document.getElementById("zoomValText").textContent = zPct + "%";
+      document.getElementById("panXSlider").value = Math.round(userPanX);
+      document.getElementById("panXValText").textContent = Math.round(userPanX) + " px";
+      document.getElementById("panYSlider").value = Math.round(userPanY);
+      document.getElementById("panYValText").textContent = Math.round(userPanY) + " px";
+      document.getElementById("threshSlider").value = brightnessBias;
+      document.getElementById("threshValText").textContent = brightnessBias;
+    }
+
+    function resetTransform() {
+      userZoom = 1.0;
+      userPanX = 0;
+      userPanY = 0;
+      brightnessBias = 0;
+      syncTransformUi();
+      if (rawFrames.length) {
+        renderPreviewOnly();
+        scheduleUpload();
+      }
+    }
+
+    function onTransformSlider() {
+      userZoom = (parseInt(document.getElementById("zoomSlider").value) || 100) / 100;
+      userPanX = parseInt(document.getElementById("panXSlider").value) || 0;
+      userPanY = parseInt(document.getElementById("panYSlider").value) || 0;
+      brightnessBias = parseInt(document.getElementById("threshSlider").value) || 0;
+      syncTransformUi();
+      if (rawFrames.length) {
+        renderPreviewOnly();
+        scheduleUpload();
+      }
+    }
+
+    function toggleDither() {
+      useDither = !useDither;
+      document.getElementById("btnDither").textContent = useDither ? "✨ Dither" : "🌓 Sharp";
+      if (rawFrames.length) {
+        renderPreviewOnly();
+        scheduleUpload();
+      }
+    }
+
+    function toggleFit() {
+      fitCover = !fitCover;
+      document.getElementById("btnFit").textContent = fitCover ? "Fit: Cover" : "Fit: Whole";
+      if (rawFrames.length) {
+        renderPreviewOnly();
+        scheduleUpload();
+      }
+    }
+
+    // Paste from system clipboard button
+    async function pasteFromClipboard() {
+      if (!navigator.clipboard || !navigator.clipboard.read) {
+        const pz = document.getElementById("pasteZone");
+        pz.focus();
+        document.getElementById("uploadStatus").textContent = "Tap Paste in box below";
+        return;
+      }
+      try {
+        document.getElementById("uploadStatus").textContent = "Reading clipboard…";
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const gifType = item.types.find((t) => t === "image/gif" || t === "image/webp");
+          const imgType = gifType || item.types.find((t) => t.startsWith("image/"));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            await loadMediaBlob(blob, imgType);
+            return;
+          }
+          if (item.types.includes("text/plain")) {
+            const txtBlob = await item.getType("text/plain");
+            const txt = (await txtBlob.text()).trim();
+            if (/^https?:\/\//i.test(txt)) {
+              await loadMediaFromUrl(txt);
+              return;
+            }
+          }
+        }
+        document.getElementById("uploadStatus").textContent = "No GIF/image in clipboard";
+      } catch (_) {
+        const pz = document.getElementById("pasteZone");
+        pz.focus();
+        document.getElementById("uploadStatus").textContent = "Tap box & press Paste";
+      }
+    }
+
+    // Global paste listener (works for Ctrl+V and mobile long-press Paste inside pasteZone or anywhere)
+    document.addEventListener("paste", async (e) => {
+      const activeTag = document.activeElement && document.activeElement.id;
+      if (activeTag === "petNameInput" || activeTag === "msgInput" || activeTag === "trackTitle" || activeTag === "trackArtist") {
+        return;
+      }
+      const cd = e.clipboardData;
+      if (!cd) return;
+
+      if (cd.items) {
+        // Prefer animated GIF item first if multiple representations exist
+        let chosenFile = null;
+        for (const item of cd.items) {
+          if (item.kind === "file" && item.type.startsWith("image/")) {
+            const f = item.getAsFile();
+            if (f) {
+              chosenFile = f;
+              if (item.type === "image/gif" || item.type === "image/webp") break;
+            }
+          }
+        }
+        if (chosenFile) {
+          e.preventDefault();
+          document.getElementById("pasteZone").innerHTML = "Pasted <b>" + (chosenFile.type || "image") + "</b> ✓";
+          await loadMediaBlob(chosenFile, chosenFile.type);
+          return;
+        }
+      }
+
+      const text = (cd.getData("text/plain") || "").trim();
+      if (/^https?:\/\//i.test(text)) {
+        e.preventDefault();
+        document.getElementById("pasteZone").textContent = "Loading pasted GIF link…";
+        await loadMediaFromUrl(text);
+      }
+    });
+
+    async function loadMediaFromUrl(url) {
+      try {
+        document.getElementById("uploadStatus").textContent = "Fetching GIF…";
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const blob = await resp.blob();
+        await loadMediaBlob(blob, blob.type || (url.toLowerCase().includes(".gif") ? "image/gif" : "image/png"));
+      } catch (_) {
+        document.getElementById("uploadStatus").textContent = "Link blocked — copy GIF image directly";
+      }
+    }
+
+    async function handleMediaFile(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      await loadMediaBlob(file, file.type);
+    }
+
+    async function loadMediaBlob(blob, mimeType) {
+      stopPreviewAnim();
+      rawFrames = [];
+      const type = mimeType || blob.type || "";
+
+      // Extract animated frames using WebCodecs ImageDecoder when available
+      if ("ImageDecoder" in window && (type === "image/gif" || type === "image/webp")) {
+        try {
+          const buf = await blob.arrayBuffer();
+          const decoder = new ImageDecoder({ data: buf, type });
+          await decoder.tracks.ready;
+          const total = decoder.tracks.selectedTrack.frameCount;
+          const maxFrames = Math.min(8, total);
+          const step = Math.max(1, Math.floor(total / maxFrames));
+          for (let i = 0; i < total && rawFrames.length < 8; i += step) {
+            const res = await decoder.decode({ frameIndex: i });
+            const bmp = await createImageBitmap(res.image);
+            res.image.close();
+            rawFrames.push(bmp);
+          }
+        } catch (_) {
+          rawFrames = [];
+        }
+      }
+
+      if (rawFrames.length === 0) {
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = url;
+        });
+        rawFrames = [img];
+      }
+
+      userZoom = 1.0;
+      userPanX = 0;
+      userPanY = 0;
+      syncTransformUi();
+      document.getElementById("photoControls").style.display = "block";
+      renderPreviewOnly();
+      await uploadScaledMedia();
+    }
+
+    function convertSourceToMono(src) {
+      const off = document.createElement("canvas");
+      off.width = 128;
+      off.height = 64;
+      const octx = off.getContext("2d");
+      octx.fillStyle = "#000000";
+      octx.fillRect(0, 0, 128, 64);
+
+      const scaleX = 128 / src.width;
+      const scaleY = 64 / src.height;
+      const baseScale = fitCover ? Math.max(scaleX, scaleY) : Math.min(scaleX, scaleY);
+      const finalScale = baseScale * userZoom;
+      const drawW = src.width * finalScale;
+      const drawH = src.height * finalScale;
+      const offX = (128 - drawW) / 2 + userPanX;
+      const offY = (64 - drawH) / 2 + userPanY;
+      octx.drawImage(src, offX, offY, drawW, drawH);
+
+      const data = octx.getImageData(0, 0, 128, 64).data;
+      const gray = new Float32Array(128 * 64);
+
+      for (let i = 0; i < 128 * 64; i++) {
+        const lum = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+        gray[i] = Math.max(0, Math.min(255, lum + brightnessBias));
+      }
+
+      const mono = new Uint8Array(128 * 64);
+      if (useDither) {
+        for (let y = 0; y < 64; y++) {
+          for (let x = 0; x < 128; x++) {
+            const idx = y * 128 + x;
+            const oldVal = gray[idx];
+            const newVal = oldVal >= 128 ? 255 : 0;
+            mono[idx] = newVal > 0 ? 1 : 0;
+            const err = oldVal - newVal;
+            if (x + 1 < 128) gray[idx + 1] += err * (7 / 16);
+            if (y + 1 < 64) {
+              if (x > 0) gray[idx + 127] += err * (3 / 16);
+              gray[idx + 128] += err * (5 / 16);
+              if (x + 1 < 128) gray[idx + 129] += err * (1 / 16);
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < 128 * 64; i++) {
+          mono[i] = gray[i] >= 128 ? 1 : 0;
+        }
+      }
+
+      const xbm = new Uint8Array(1024);
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 128; x++) {
+          if (mono[y * 128 + x]) {
+            xbm[y * 16 + (x >> 3)] |= (1 << (x & 7));
+          }
+        }
+      }
+      return { mono, xbm };
+    }
+
+    function renderMonoFrame(mono) {
+      ctx.fillStyle = "#060A12";
+      ctx.fillRect(0, 0, 128, 64);
+      ctx.fillStyle = "#38BDF8";
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 128; x++) {
+          if (mono[y * 128 + x]) ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }
+
+    function renderPreviewOnly() {
+      if (!rawFrames.length) return;
+      stopPreviewAnim();
+      processedCache = rawFrames.map((src) => convertSourceToMono(src));
+      renderMonoFrame(processedCache[0].mono);
+
+      if (processedCache.length > 1) {
+        previewFrameIdx = 0;
+        previewAnimTimer = setInterval(() => {
+          previewFrameIdx = (previewFrameIdx + 1) % processedCache.length;
+          renderMonoFrame(processedCache[previewFrameIdx].mono);
+        }, 120);
+      }
+    }
+
+    function scheduleUpload() {
+      clearTimeout(uploadDebounce);
+      uploadDebounce = setTimeout(uploadScaledMedia, 180);
+    }
+
+    async function uploadScaledMedia() {
+      if (!processedCache.length) return;
+      const tot = processedCache.length;
+
+      if (!writeChar) {
+        document.getElementById("uploadStatus").textContent =
+          tot > 1 ? `Scaled GIF (${tot}f) ready — connect BLE` : "Scaled preview ready — connect BLE";
+        return;
+      }
+
+      if (tot === 1) {
+        document.getElementById("uploadStatus").textContent = "Sending scaled photo…";
+        const xbm = processedCache[0].xbm;
+        for (let offset = 0; offset < 1024; offset += 64) {
+          let hex = "";
+          for (let j = 0; j < 64; j++) hex += xbm[offset + j].toString(16).padStart(2, "0");
+          await sendCmd(`IMG\t${offset}\t${hex}`);
+        }
+        document.getElementById("uploadStatus").textContent = "Scaled photo sent ✓";
+      } else {
+        for (let f = 0; f < tot; f++) {
+          document.getElementById("uploadStatus").textContent = `Sending GIF ${f + 1}/${tot}…`;
+          const xbm = processedCache[f].xbm;
+          for (let offset = 0; offset < 1024; offset += 64) {
+            let hex = "";
+            for (let j = 0; j < 64; j++) hex += xbm[offset + j].toString(16).padStart(2, "0");
+            await sendCmd(`GIF\t${f}\t${tot}\t${offset}\t${hex}`);
+          }
+        }
+        document.getElementById("uploadStatus").textContent = `Playing GIF (${tot} frames) ✓`;
+      }
+    }
 
     function toggleErase() {
       eraseMode = !eraseMode;
@@ -415,13 +882,20 @@
     }
 
     function clearPad() {
+      stopPreviewAnim();
       strokeQueue = [];
       clearTimeout(flushTimer);
+      rawFrames = [];
+      processedCache = [];
+      activePointers.clear();
+      document.getElementById("photoControls").style.display = "none";
+      document.getElementById("uploadStatus").textContent = "Live sync";
       ctx.clearRect(0, 0, 128, 64);
       sendCmd("DRAW\tCLR");
     }
 
     function exitDraw() {
+      stopPreviewAnim();
       flushStrokes();
       sendCmd("DRAW\tEXIT");
     }
@@ -482,8 +956,40 @@
       return [x, y];
     }
 
+    function pointerDist(p1, p2) {
+      return Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    }
+
+    // Mouse wheel zoom when GIF/photo is loaded
+    canvas.addEventListener("wheel", (e) => {
+      if (!rawFrames.length) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.9;
+      userZoom = Math.max(0.4, Math.min(3.5, userZoom * factor));
+      syncTransformUi();
+      renderPreviewOnly();
+      scheduleUpload();
+    }, { passive: false });
+
     canvas.addEventListener("pointerdown", (e) => {
       canvas.setPointerCapture(e.pointerId);
+
+      // Pinch-to-zoom & drag-to-pan when GIF/photo is loaded
+      if (rawFrames.length > 0) {
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (activePointers.size === 2) {
+          const pts = Array.from(activePointers.values());
+          pinchStartDist = Math.max(1, pointerDist(pts[0], pts[1]));
+          pinchStartZoom = userZoom;
+        } else if (activePointers.size === 1) {
+          dragStartX = e.clientX;
+          dragStartY = e.clientY;
+        }
+        return;
+      }
+
+      // Freehand OLED doodle mode
+      stopPreviewAnim();
       drawing = true;
       const [x, y] = pointerPos(e);
       drawLineLocal(x, y, x, y, brushRadius, !eraseMode);
@@ -492,6 +998,32 @@
     });
 
     canvas.addEventListener("pointermove", (e) => {
+      if (rawFrames.length > 0) {
+        if (!activePointers.has(e.pointerId)) return;
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (activePointers.size === 2) {
+          const pts = Array.from(activePointers.values());
+          const dist = pointerDist(pts[0], pts[1]);
+          userZoom = Math.max(0.4, Math.min(3.5, pinchStartZoom * (dist / pinchStartDist)));
+          syncTransformUi();
+          renderPreviewOnly();
+          scheduleUpload();
+        } else if (activePointers.size === 1) {
+          const rect = canvas.getBoundingClientRect();
+          const dxOled = ((e.clientX - dragStartX) / Math.max(1, rect.width)) * 128;
+          const dyOled = ((e.clientY - dragStartY) / Math.max(1, rect.height)) * 64;
+          dragStartX = e.clientX;
+          dragStartY = e.clientY;
+          userPanX = Math.max(-96, Math.min(96, userPanX + dxOled));
+          userPanY = Math.max(-64, Math.min(64, userPanY + dyOled));
+          syncTransformUi();
+          renderPreviewOnly();
+          scheduleUpload();
+        }
+        return;
+      }
+
       if (!drawing) return;
       const [x, y] = pointerPos(e);
       if (x !== lastX || y !== lastY) {
@@ -501,11 +1033,22 @@
       }
     });
 
-    canvas.addEventListener("pointerup", () => {
-      drawing = false;
-      clearTimeout(flushTimer);
-      flushStrokes();
-    });
+    function endPointer(e) {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size === 1) {
+        const rem = Array.from(activePointers.values())[0];
+        dragStartX = rem.x;
+        dragStartY = rem.y;
+      }
+      if (drawing) {
+        drawing = false;
+        clearTimeout(flushTimer);
+        flushStrokes();
+      }
+    }
+
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", endPointer);
   </script>
 </body>
 </html>
