@@ -2,6 +2,7 @@ package com.mochi.companion
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,11 +11,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.Movie
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
@@ -36,6 +39,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -201,7 +206,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ================= 128x64 Live OLED Doodle & Interactive Image Scaling Canvas =================
+    // ================= 128x64 Live OLED Doodle & Interactive GIF Scaling Canvas =================
     inner class DoodleCanvasView(context: Context) : View(context) {
         private val pixels = BooleanArray(128 * 64)
         private val queue = ArrayList<String>()
@@ -361,7 +366,6 @@ class MainActivity : Activity() {
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            // When a photo or GIF is loaded, pinch-to-zoom and 1-finger drag adjust scale & position!
             if (loadedFrames.isNotEmpty()) {
                 scaleDetector.onTouchEvent(event)
                 when (event.actionMasked) {
@@ -394,7 +398,6 @@ class MainActivity : Activity() {
                 return true
             }
 
-            // Otherwise, freehand finger drawing on the 128x64 OLED pad
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     parent?.requestDisallowInterceptTouchEvent(true)
@@ -751,7 +754,7 @@ class MainActivity : Activity() {
         textCard.addView(msgBtnRow)
         root.addView(textCard)
 
-        // ================= 3. LIVE DOODLE PAD & PHOTO/GIF SCALING =================
+        // ================= 3. LIVE DOODLE PAD & PASTE / SCALE GIF =================
         val drawCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -769,7 +772,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val drawTitle = TextView(this).apply {
-            text = "128×64 OLED SCREEN (DRAW / PHOTO / GIF)"
+            text = "128×64 OLED SCREEN (PASTE / SCALE GIF)"
             textSize = 11f
             letterSpacing = 0.08f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -835,7 +838,7 @@ class MainActivity : Activity() {
         drawToolsRow.addView(btnExitDraw)
         drawCard.addView(drawToolsRow)
 
-        // Photo / GIF Upload + Dither Toggle Row
+        // Paste GIF + Pick File + Dither Toggle Row
         val photoRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -845,16 +848,19 @@ class MainActivity : Activity() {
                 topMargin = dp(8)
             }
         }
-        photoRow.addView(actionChip("🖼️ Upload Photo / GIF", colPurple) {
+        photoRow.addView(actionChip("📋 Paste GIF", colPink) {
+            pasteGifFromClipboard()
+        })
+        photoRow.addView(actionChip("🎞️ Pick File", colPurple) {
             val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
                 type = "image/*"
                 addCategory(Intent.CATEGORY_OPENABLE)
             }
             startActivityForResult(Intent.createChooser(pick, "Choose Photo or GIF for Pet"), REQ_PICK_PHOTO)
         })
-        btnDitherMode = actionChip("✨ Style: Dither", colSlateBtn) {
+        btnDitherMode = actionChip("✨ Dither", colSlateBtn) {
             useDither = !useDither
-            btnDitherMode.text = if (useDither) "✨ Style: Dither" else "🌓 Style: Sharp"
+            btnDitherMode.text = if (useDither) "✨ Dither" else "🌓 Sharp"
             if (loadedFrames.isNotEmpty()) {
                 renderPreviewOnly()
                 schedulePhotoUpload()
@@ -863,7 +869,7 @@ class MainActivity : Activity() {
         photoRow.addView(btnDitherMode)
         drawCard.addView(photoRow)
 
-        // Interactive Scale, Position & Brightness Controls (shown while uploading/editing an image)
+        // Interactive Scale, Position & Brightness Controls
         photoControlsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -941,7 +947,6 @@ class MainActivity : Activity() {
         fitHeadRow.addView(btnResetScale)
         photoControlsBox.addView(fitHeadRow)
 
-        // Zoom Slider: progress 0..310 maps to 40%..350% (default 60 -> 100%)
         val zPair = createLabeledSlider(photoControlsBox, "Scale (Zoom): 100%", 310, 60) { prog, fromUser ->
             if (fromUser) {
                 userZoom = (40 + prog) / 100f
@@ -955,7 +960,6 @@ class MainActivity : Activity() {
         zoomLabelText = zPair.first
         zoomSeekBar = zPair.second
 
-        // Horizontal Pan X Slider: progress 0..192 maps to -96..+96 OLED px (default 96 -> 0)
         val pxPair = createLabeledSlider(photoControlsBox, "Horizontal Position (Left / Right)", 192, 96) { prog, fromUser ->
             if (fromUser) {
                 userPanX = (prog - 96).toFloat()
@@ -967,7 +971,6 @@ class MainActivity : Activity() {
         }
         panXSeekBar = pxPair.second
 
-        // Vertical Pan Y Slider: progress 0..128 maps to -64..+64 OLED px (default 64 -> 0)
         val pyPair = createLabeledSlider(photoControlsBox, "Vertical Position (Up / Down)", 128, 64) { prog, fromUser ->
             if (fromUser) {
                 userPanY = (prog - 64).toFloat()
@@ -979,7 +982,6 @@ class MainActivity : Activity() {
         }
         panYSeekBar = pyPair.second
 
-        // Brightness / Contrast Slider: progress 0..180 maps to -90..+90 (default 90 -> 0)
         val brPair = createLabeledSlider(photoControlsBox, "Brightness / Contrast", 180, 90) { prog, fromUser ->
             if (fromUser) {
                 brightnessBias = prog - 90
@@ -1224,35 +1226,100 @@ class MainActivity : Activity() {
         loadedFrames = emptyList()
     }
 
+    private fun applyDecodedFrames(frames: List<Bitmap>) {
+        if (frames.isEmpty()) return
+        stopPreviewAnimation()
+        clearLoadedFrames()
+        loadedFrames = frames
+        userZoom = 1.0f
+        userPanX = 0.0f
+        userPanY = 0.0f
+        syncZoomSliderFromState()
+        syncPanSlidersFromState()
+
+        photoControlsBox.visibility = View.VISIBLE
+        renderPreviewOnly()
+        uploadScaledMediaToPet()
+    }
+
+    private fun pasteGifFromClipboard() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = cm?.primaryClip
+        if (clip == null || clip.itemCount == 0) {
+            uploadStatusText.text = "Clipboard is empty"
+            return
+        }
+
+        for (i in 0 until clip.itemCount) {
+            val item = clip.getItemAt(i)
+            val uri = item.uri
+            if (uri != null) {
+                uploadStatusText.text = "Pasting GIF…"
+                val frames = decodeMediaFramesFromUri(uri)
+                if (frames.isNotEmpty()) {
+                    applyDecodedFrames(frames)
+                    return
+                }
+            }
+            val txt = item.coerceToText(this)?.toString()?.trim() ?: ""
+            if (txt.startsWith("http://", ignoreCase = true) || txt.startsWith("https://", ignoreCase = true)) {
+                uploadStatusText.text = "Fetching pasted GIF…"
+                Thread {
+                    val bytes = downloadUrlBytes(txt)
+                    val frames = if (bytes != null) decodeMediaFramesFromBytes(bytes) else emptyList()
+                    handler.post {
+                        if (frames.isNotEmpty()) {
+                            applyDecodedFrames(frames)
+                        } else {
+                            uploadStatusText.text = "Could not load pasted link"
+                        }
+                    }
+                }.start()
+                return
+            }
+        }
+        uploadStatusText.text = "Copy a GIF or image first"
+    }
+
+    private fun downloadUrlBytes(urlStr: String): ByteArray? {
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6000
+                readTimeout = 8000
+                instanceFollowRedirects = true
+            }
+            conn.inputStream.use { it.readBytes() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_PICK_PHOTO && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            val frames = decodeMediaFrames(uri)
-            if (frames.isEmpty()) return
-
-            stopPreviewAnimation()
-            clearLoadedFrames()
-            loadedFrames = frames
-            userZoom = 1.0f
-            userPanX = 0.0f
-            userPanY = 0.0f
-            syncZoomSliderFromState()
-            syncPanSlidersFromState()
-
-            photoControlsBox.visibility = View.VISIBLE
-            renderPreviewOnly()
-            uploadScaledMediaToPet()
+            val frames = decodeMediaFramesFromUri(uri)
+            if (frames.isNotEmpty()) {
+                applyDecodedFrames(frames)
+            }
         }
     }
 
-    private fun decodeMediaFrames(uri: Uri): List<Bitmap> {
+    private fun decodeMediaFramesFromUri(uri: Uri): List<Bitmap> {
         return try {
             val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return emptyList()
-            if (bytes.isEmpty()) return emptyList()
+            decodeMediaFramesFromBytes(bytes)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 
-            // Try animated GIF extraction first
+    private fun decodeMediaFramesFromBytes(bytes: ByteArray): List<Bitmap> {
+        if (bytes.isEmpty()) return emptyList()
+
+        // 1. Try Movie decoder for multi-frame GIFs (extracts 8 evenly spaced frames)
+        try {
             @Suppress("DEPRECATION")
             val movie = Movie.decodeByteArray(bytes, 0, bytes.size)
             if (movie != null && movie.width() > 0 && movie.height() > 0 && movie.duration() > 0) {
@@ -1270,8 +1337,31 @@ class MainActivity : Activity() {
                 }
                 return out
             }
+        } catch (_: Exception) {
+        }
 
-            // Static image decoding with memory-safe downsampling
+        // 2. Fallback to Android 9+ ImageDecoder (handles single-frame GIF/WebP/PNG/JPEG cleanly)
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                val src = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+                val bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val maxDim = max(info.size.width, info.size.height)
+                    if (maxDim > 512) {
+                        val scale = 512f / maxDim
+                        decoder.setTargetSize(
+                            (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                            (info.size.height * scale).roundToInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+                return listOf(bmp)
+            } catch (_: Exception) {
+            }
+        }
+
+        // 3. Legacy BitmapFactory fallback
+        return try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             var inSample = 1
@@ -1413,7 +1503,7 @@ class MainActivity : Activity() {
                     packets.add("GIF\t$f\t$tot\t$offset\t$sb")
                 }
             }
-            uploadStatusText.text = "Scaled GIF ($tot frames) sent ✓"
+            uploadStatusText.text = "Playing GIF ($tot frames) ✓"
         }
         listener.sendCommands(packets)
     }
