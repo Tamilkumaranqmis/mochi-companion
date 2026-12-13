@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Movie
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -25,6 +26,7 @@ import android.provider.Settings
 import android.text.InputFilter
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -65,13 +67,32 @@ class MainActivity : Activity() {
     private lateinit var btnDitherMode: Button
     private lateinit var photoControlsBox: LinearLayout
     private lateinit var btnFitMode: Button
+    private lateinit var zoomLabelText: TextView
+    private lateinit var zoomSeekBar: SeekBar
+    private lateinit var panXSeekBar: SeekBar
+    private lateinit var panYSeekBar: SeekBar
     private lateinit var brightnessSeekBar: SeekBar
 
-    private var loadedBitmap: Bitmap? = null
+    private var loadedFrames: List<Bitmap> = emptyList()
     private var useDither = true
-    private var fitCover = true
+    private var fitCover = false
+    private var userZoom = 1.0f
+    private var userPanX = 0.0f
+    private var userPanY = 0.0f
     private var brightnessBias = 0
     private var photoReprocessRunnable: Runnable? = null
+
+    private var previewMonoFrames: List<BooleanArray> = emptyList()
+    private var previewAnimIndex = 0
+    private val previewAnimRunnable = object : Runnable {
+        override fun run() {
+            if (previewMonoFrames.size > 1) {
+                previewAnimIndex = (previewAnimIndex + 1) % previewMonoFrames.size
+                doodlePad.setMonoBitmap(previewMonoFrames[previewAnimIndex])
+                handler.postDelayed(this, 120L)
+            }
+        }
+    }
 
     private lateinit var barHungerFill: View
     private lateinit var barHungerPct: TextView
@@ -180,7 +201,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ================= 128x64 Live OLED Doodle & Photo Canvas =================
+    // ================= 128x64 Live OLED Doodle & Interactive Image Scaling Canvas =================
     inner class DoodleCanvasView(context: Context) : View(context) {
         private val pixels = BooleanArray(128 * 64)
         private val queue = ArrayList<String>()
@@ -191,6 +212,32 @@ class MainActivity : Activity() {
 
         private var lastX = -1
         private var lastY = -1
+        private var dragLastTouchX = 0f
+        private var dragLastTouchY = 0f
+        private var isScalingGesture = false
+
+        private val scaleDetector = ScaleGestureDetector(
+            context,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                    isScalingGesture = true
+                    return true
+                }
+
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    if (loadedFrames.isEmpty()) return false
+                    userZoom = (userZoom * detector.scaleFactor).coerceIn(0.4f, 3.5f)
+                    syncZoomSliderFromState()
+                    renderPreviewOnly()
+                    schedulePhotoUpload()
+                    return true
+                }
+
+                override fun onScaleEnd(detector: ScaleGestureDetector) {
+                    isScalingGesture = false
+                }
+            }
+        )
 
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#060A12")
@@ -314,6 +361,40 @@ class MainActivity : Activity() {
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
+            // When a photo or GIF is loaded, pinch-to-zoom and 1-finger drag adjust scale & position!
+            if (loadedFrames.isNotEmpty()) {
+                scaleDetector.onTouchEvent(event)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        dragLastTouchX = event.x
+                        dragLastTouchY = event.y
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (!isScalingGesture && event.pointerCount == 1) {
+                            val dxOled = ((event.x - dragLastTouchX) / width.coerceAtLeast(1)) * 128f
+                            val dyOled = ((event.y - dragLastTouchY) / height.coerceAtLeast(1)) * 64f
+                            dragLastTouchX = event.x
+                            dragLastTouchY = event.y
+                            userPanX = (userPanX + dxOled).coerceIn(-96f, 96f)
+                            userPanY = (userPanY + dyOled).coerceIn(-64f, 64f)
+                            syncPanSlidersFromState()
+                            renderPreviewOnly()
+                            schedulePhotoUpload()
+                        }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                        isScalingGesture = false
+                        return true
+                    }
+                }
+                return true
+            }
+
+            // Otherwise, freehand finger drawing on the 128x64 OLED pad
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     parent?.requestDisallowInterceptTouchEvent(true)
@@ -456,6 +537,46 @@ class MainActivity : Activity() {
         row.addView(pctTv)
         parent.addView(row)
         return Pair(fill, pctTv)
+    }
+
+    private fun createLabeledSlider(
+        parent: LinearLayout,
+        title: String,
+        maxVal: Int,
+        initialVal: Int,
+        onChanged: (Int, Boolean) -> Unit
+    ): Pair<TextView, SeekBar> {
+        val lbl = TextView(this).apply {
+            text = title
+            textSize = 12f
+            setTextColor(colTextSecondary)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+        val sb = SeekBar(this).apply {
+            max = maxVal
+            progress = initialVal
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(2)
+            }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    onChanged(progress, fromUser)
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        parent.addView(lbl)
+        parent.addView(sb)
+        return Pair(lbl, sb)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -630,7 +751,7 @@ class MainActivity : Activity() {
         textCard.addView(msgBtnRow)
         root.addView(textCard)
 
-        // ================= 3. LIVE DOODLE PAD & PHOTO UPLOADER =================
+        // ================= 3. LIVE DOODLE PAD & PHOTO/GIF SCALING =================
         val drawCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -648,7 +769,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val drawTitle = TextView(this).apply {
-            text = "128×64 OLED SCREEN (DRAW / PHOTO)"
+            text = "128×64 OLED SCREEN (DRAW / PHOTO / GIF)"
             textSize = 11f
             letterSpacing = 0.08f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -696,13 +817,15 @@ class MainActivity : Activity() {
         }
 
         val btnClearDraw = actionChip("🗑️ Clear", colRed) {
-            loadedBitmap = null
+            stopPreviewAnimation()
+            clearLoadedFrames()
             photoControlsBox.visibility = View.GONE
             uploadStatusText.text = "Live sync"
             doodlePad.clearCanvas()
         }
 
         val btnExitDraw = actionChip("👀 Face", colEmerald) {
+            stopPreviewAnimation()
             doodlePad.exitDrawMode()
         }
 
@@ -712,7 +835,7 @@ class MainActivity : Activity() {
         drawToolsRow.addView(btnExitDraw)
         drawCard.addView(drawToolsRow)
 
-        // Photo Upload + Dither Toggle Row
+        // Photo / GIF Upload + Dither Toggle Row
         val photoRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -722,22 +845,25 @@ class MainActivity : Activity() {
                 topMargin = dp(8)
             }
         }
-        photoRow.addView(actionChip("🖼️ Upload Photo", colPurple) {
+        photoRow.addView(actionChip("🖼️ Upload Photo / GIF", colPurple) {
             val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
                 type = "image/*"
                 addCategory(Intent.CATEGORY_OPENABLE)
             }
-            startActivityForResult(Intent.createChooser(pick, "Choose Photo for Pet"), REQ_PICK_PHOTO)
+            startActivityForResult(Intent.createChooser(pick, "Choose Photo or GIF for Pet"), REQ_PICK_PHOTO)
         })
         btnDitherMode = actionChip("✨ Style: Dither", colSlateBtn) {
             useDither = !useDither
             btnDitherMode.text = if (useDither) "✨ Style: Dither" else "🌓 Style: Sharp"
-            if (loadedBitmap != null) schedulePhotoProcess()
+            if (loadedFrames.isNotEmpty()) {
+                renderPreviewOnly()
+                schedulePhotoUpload()
+            }
         }
         photoRow.addView(btnDitherMode)
         drawCard.addView(photoRow)
 
-        // Photo Fit & Brightness Controls (shown after picking a photo)
+        // Interactive Scale, Position & Brightness Controls (shown while uploading/editing an image)
         photoControlsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -746,7 +872,7 @@ class MainActivity : Activity() {
                 cornerRadius = dp(12).toFloat()
                 setStroke(dp(1), colCardBorder)
             }
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(12), dp(10), dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -759,14 +885,14 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val brightLbl = TextView(this).apply {
-            text = "Brightness / Contrast"
-            textSize = 12f
-            setTextColor(colTextSecondary)
+        val pinchHint = TextView(this).apply {
+            text = "Pinch or drag preview to scale & move"
+            textSize = 11f
+            setTextColor(Color.parseColor("#38BDF8"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         btnFitMode = Button(this).apply {
-            text = "Fit: Cover"
+            text = "Fit: Whole"
             isAllCaps = false
             textSize = 11f
             setTextColor(colTextPrimary)
@@ -776,34 +902,96 @@ class MainActivity : Activity() {
             setOnClickListener {
                 fitCover = !fitCover
                 text = if (fitCover) "Fit: Cover" else "Fit: Whole"
-                if (loadedBitmap != null) schedulePhotoProcess()
+                if (loadedFrames.isNotEmpty()) {
+                    renderPreviewOnly()
+                    schedulePhotoUpload()
+                }
             }
         }
-        fitHeadRow.addView(brightLbl)
-        fitHeadRow.addView(btnFitMode)
-        photoControlsBox.addView(fitHeadRow)
-
-        brightnessSeekBar = SeekBar(this).apply {
-            max = 180
-            progress = 90 // maps to bias 0 (-90..+90)
+        val btnResetScale = Button(this).apply {
+            text = "Reset"
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(colTextPrimary)
+            background = buttonBg(colSlateBtn)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            stateListAnimator = null
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(6)
+                leftMargin = dp(6)
             }
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    brightnessBias = progress - 90
-                    if (fromUser && loadedBitmap != null) schedulePhotoProcess()
+            setOnClickListener {
+                userZoom = 1.0f
+                userPanX = 0.0f
+                userPanY = 0.0f
+                brightnessBias = 0
+                syncZoomSliderFromState()
+                syncPanSlidersFromState()
+                brightnessSeekBar.progress = 90
+                if (loadedFrames.isNotEmpty()) {
+                    renderPreviewOnly()
+                    schedulePhotoUpload()
                 }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
+            }
         }
-        photoControlsBox.addView(brightnessSeekBar)
-        drawCard.addView(photoControlsBox)
+        fitHeadRow.addView(pinchHint)
+        fitHeadRow.addView(btnFitMode)
+        fitHeadRow.addView(btnResetScale)
+        photoControlsBox.addView(fitHeadRow)
 
+        // Zoom Slider: progress 0..310 maps to 40%..350% (default 60 -> 100%)
+        val zPair = createLabeledSlider(photoControlsBox, "Scale (Zoom): 100%", 310, 60) { prog, fromUser ->
+            if (fromUser) {
+                userZoom = (40 + prog) / 100f
+                zoomLabelText.text = "Scale (Zoom): ${(userZoom * 100f).roundToInt()}%"
+                if (loadedFrames.isNotEmpty()) {
+                    renderPreviewOnly()
+                    schedulePhotoUpload()
+                }
+            }
+        }
+        zoomLabelText = zPair.first
+        zoomSeekBar = zPair.second
+
+        // Horizontal Pan X Slider: progress 0..192 maps to -96..+96 OLED px (default 96 -> 0)
+        val pxPair = createLabeledSlider(photoControlsBox, "Horizontal Position (Left / Right)", 192, 96) { prog, fromUser ->
+            if (fromUser) {
+                userPanX = (prog - 96).toFloat()
+                if (loadedFrames.isNotEmpty()) {
+                    renderPreviewOnly()
+                    schedulePhotoUpload()
+                }
+            }
+        }
+        panXSeekBar = pxPair.second
+
+        // Vertical Pan Y Slider: progress 0..128 maps to -64..+64 OLED px (default 64 -> 0)
+        val pyPair = createLabeledSlider(photoControlsBox, "Vertical Position (Up / Down)", 128, 64) { prog, fromUser ->
+            if (fromUser) {
+                userPanY = (prog - 64).toFloat()
+                if (loadedFrames.isNotEmpty()) {
+                    renderPreviewOnly()
+                    schedulePhotoUpload()
+                }
+            }
+        }
+        panYSeekBar = pyPair.second
+
+        // Brightness / Contrast Slider: progress 0..180 maps to -90..+90 (default 90 -> 0)
+        val brPair = createLabeledSlider(photoControlsBox, "Brightness / Contrast", 180, 90) { prog, fromUser ->
+            if (fromUser) {
+                brightnessBias = prog - 90
+                if (loadedFrames.isNotEmpty()) {
+                    renderPreviewOnly()
+                    schedulePhotoUpload()
+                }
+            }
+        }
+        brightnessSeekBar = brPair.second
+
+        drawCard.addView(photoControlsBox)
         root.addView(drawCard)
 
         // ================= 4. LIVE TAMAGOTCHI STAT BARS =================
@@ -912,7 +1100,7 @@ class MainActivity : Activity() {
         petSelectCard.addView(petRow)
         root.addView(petSelectCard)
 
-        // ================= 6. EMOTIONS DECK =================
+        // ================= 6. EMOTIONS & CAT GIF DECK =================
         val emoCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -925,7 +1113,7 @@ class MainActivity : Activity() {
             }
         }
         val emoTitle = TextView(this).apply {
-            text = "TRIGGER EMOTIONS"
+            text = "TRIGGER EMOTIONS & CAT GIF"
             textSize = 11f
             letterSpacing = 0.08f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -940,10 +1128,10 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
+        emoRow1.addView(actionChip("🐱 Cat GIF", colPink) { MochiListener.instance?.sendCommand("CMD\tEMO\t10") })
         emoRow1.addView(actionChip("😊 Happy", colSlateBtn) { MochiListener.instance?.sendCommand("CMD\tEMO\t0") })
         emoRow1.addView(actionChip("😍 Love", colSlateBtn) { MochiListener.instance?.sendCommand("CMD\tEMO\t1") })
         emoRow1.addView(actionChip("😂 Laugh", colSlateBtn) { MochiListener.instance?.sendCommand("CMD\tEMO\t9") })
-        emoRow1.addView(actionChip("😳 Shy", colSlateBtn) { MochiListener.instance?.sendCommand("CMD\tEMO\t8") })
         emoCard.addView(emoRow1)
 
         val emoRow2 = LinearLayout(this).apply {
@@ -953,9 +1141,9 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         }
+        emoRow2.addView(actionChip("😳 Shy", colSlateBtn) { MochiListener.instance?.sendCommand("CMD\tEMO\t8") })
         emoRow2.addView(actionChip("😢 Sad", colSlateBtn) { MochiListener.instance?.sendCommand("CMD\tEMO\t2") })
         emoRow2.addView(actionChip("💢 Angry", colSlateBtn) { MochiListener.instance?.sendCommand("CMD\tEMO\t3") })
-        emoRow2.addView(actionChip("😭 Cry", colSlateBtn) { MochiListener.instance?.sendCommand("CMD\tEMO\t4") })
         emoRow2.addView(actionChip("🙄 SideEye", colSlateBtn) { MochiListener.instance?.sendCommand("CMD\tEMO\t5") })
         emoCard.addView(emoRow2)
         root.addView(emoCard)
@@ -1012,60 +1200,112 @@ class MainActivity : Activity() {
         setContentView(scroll)
     }
 
+    private fun syncZoomSliderFromState() {
+        val pct = (userZoom * 100f).roundToInt().coerceIn(40, 350)
+        zoomLabelText.text = "Scale (Zoom): $pct%"
+        zoomSeekBar.progress = pct - 40
+    }
+
+    private fun syncPanSlidersFromState() {
+        panXSeekBar.progress = (userPanX.roundToInt() + 96).coerceIn(0, 192)
+        panYSeekBar.progress = (userPanY.roundToInt() + 64).coerceIn(0, 128)
+    }
+
+    private fun stopPreviewAnimation() {
+        handler.removeCallbacks(previewAnimRunnable)
+        previewMonoFrames = emptyList()
+        previewAnimIndex = 0
+    }
+
+    private fun clearLoadedFrames() {
+        for (bmp in loadedFrames) {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+        loadedFrames = emptyList()
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_PICK_PHOTO && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            val decoded = decodeSampledBitmap(uri, 384, 384) ?: return
-            loadedBitmap = decoded
+            val frames = decodeMediaFrames(uri)
+            if (frames.isEmpty()) return
+
+            stopPreviewAnimation()
+            clearLoadedFrames()
+            loadedFrames = frames
+            userZoom = 1.0f
+            userPanX = 0.0f
+            userPanY = 0.0f
+            syncZoomSliderFromState()
+            syncPanSlidersFromState()
+
             photoControlsBox.visibility = View.VISIBLE
-            processAndUploadPhoto()
+            renderPreviewOnly()
+            uploadScaledMediaToPet()
         }
     }
 
-    private fun decodeSampledBitmap(uri: Uri, reqW: Int, reqH: Int): Bitmap? {
+    private fun decodeMediaFrames(uri: Uri): List<Bitmap> {
         return try {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return emptyList()
+            if (bytes.isEmpty()) return emptyList()
+
+            // Try animated GIF extraction first
+            @Suppress("DEPRECATION")
+            val movie = Movie.decodeByteArray(bytes, 0, bytes.size)
+            if (movie != null && movie.width() > 0 && movie.height() > 0 && movie.duration() > 0) {
+                val dur = movie.duration()
+                val count = 8
+                val out = ArrayList<Bitmap>(count)
+                for (i in 0 until count) {
+                    val timeMs = (i * dur) / count
+                    movie.setTime(timeMs)
+                    val frameBmp = Bitmap.createBitmap(movie.width(), movie.height(), Bitmap.Config.ARGB_8888)
+                    val c = Canvas(frameBmp)
+                    c.drawColor(Color.BLACK)
+                    movie.draw(c, 0f, 0f)
+                    out.add(frameBmp)
+                }
+                return out
+            }
+
+            // Static image decoding with memory-safe downsampling
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             var inSample = 1
-            if (opts.outHeight > reqH || opts.outWidth > reqW) {
+            if (opts.outHeight > 512 || opts.outWidth > 512) {
                 val halfH = opts.outHeight / 2
                 val halfW = opts.outWidth / 2
-                while ((halfH / inSample) >= reqH && (halfW / inSample) >= reqW) {
+                while ((halfH / inSample) >= 512 && (halfW / inSample) >= 512) {
                     inSample *= 2
                 }
             }
             val decOpts = BitmapFactory.Options().apply { inSampleSize = inSample }
-            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decOpts) }
+            val single = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decOpts)
+            if (single != null) listOf(single) else emptyList()
         } catch (_: Exception) {
-            null
+            emptyList()
         }
     }
 
-    private fun schedulePhotoProcess() {
-        photoReprocessRunnable?.let { handler.removeCallbacks(it) }
-        val r = Runnable { processAndUploadPhoto() }
-        photoReprocessRunnable = r
-        handler.postDelayed(r, 140L)
-    }
-
-    private fun processAndUploadPhoto() {
-        val src = loadedBitmap ?: return
+    private fun convertBitmapToMono(src: Bitmap): BooleanArray {
         val scaled = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888)
         val c = Canvas(scaled)
         c.drawColor(Color.BLACK)
 
-        val scaleX = 128f / src.width.coerceAtLeast(1)
-        val scaleY = 64f / src.height.coerceAtLeast(1)
-        val scale = if (fitCover) max(scaleX, scaleY) else min(scaleX, scaleY)
-        val drawW = src.width * scale
-        val drawH = src.height * scale
-        val left = (128f - drawW) / 2f
-        val top = (64f - drawH) / 2f
+        val srcW = src.width.coerceAtLeast(1)
+        val srcH = src.height.coerceAtLeast(1)
+        val baseScale = if (fitCover) max(128f / srcW, 64f / srcH) else min(128f / srcW, 64f / srcH)
+        val finalScale = baseScale * userZoom
+        val drawW = srcW * finalScale
+        val drawH = srcH * finalScale
+        val left = (128f - drawW) / 2f + userPanX
+        val top = (64f - drawH) / 2f + userPanY
 
         val dstRect = RectF(left, top, left + drawW, top + drawH)
-        val srcRect = Rect(0, 0, src.width, src.height)
+        val srcRect = Rect(0, 0, srcW, srcH)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
         c.drawBitmap(src, srcRect, dstRect, paint)
 
@@ -1105,9 +1345,29 @@ class MainActivity : Activity() {
                 mono[i] = gray[i] >= 128f
             }
         }
+        return mono
+    }
 
-        doodlePad.setMonoBitmap(mono)
+    private fun renderPreviewOnly() {
+        if (loadedFrames.isEmpty()) return
+        stopPreviewAnimation()
+        val monos = loadedFrames.map { convertBitmapToMono(it) }
+        previewMonoFrames = monos
+        previewAnimIndex = 0
+        doodlePad.setMonoBitmap(monos[0])
+        if (monos.size > 1) {
+            handler.postDelayed(previewAnimRunnable, 120L)
+        }
+    }
 
+    private fun schedulePhotoUpload() {
+        photoReprocessRunnable?.let { handler.removeCallbacks(it) }
+        val r = Runnable { uploadScaledMediaToPet() }
+        photoReprocessRunnable = r
+        handler.postDelayed(r, 180L)
+    }
+
+    private fun packMonoToXbm(mono: BooleanArray): ByteArray {
         val xbm = ByteArray(1024)
         for (y in 0 until 64) {
             for (x in 0 until 128) {
@@ -1117,23 +1377,45 @@ class MainActivity : Activity() {
                 }
             }
         }
+        return xbm
+    }
 
-        val packets = ArrayList<String>(16)
-        for (offset in 0 until 1024 step 64) {
-            val sb = StringBuilder(128)
-            for (j in 0 until 64) {
-                sb.append(String.format(Locale.US, "%02x", xbm[offset + j].toInt() and 0xFF))
-            }
-            packets.add("IMG\t$offset\t$sb")
-        }
+    private fun uploadScaledMediaToPet() {
+        val monos = if (previewMonoFrames.isNotEmpty()) previewMonoFrames else loadedFrames.map { convertBitmapToMono(it) }
+        if (monos.isEmpty()) return
 
         val listener = MochiListener.instance
         if (listener == null) {
-            uploadStatusText.text = "Preview ready (connect pet)"
-        } else {
-            uploadStatusText.text = "Photo sent to OLED ✓"
-            listener.sendCommands(packets)
+            uploadStatusText.text = "Scale preview ready (connect pet)"
+            return
         }
+
+        val packets = ArrayList<String>(monos.size * 16)
+        if (monos.size == 1) {
+            val xbm = packMonoToXbm(monos[0])
+            for (offset in 0 until 1024 step 64) {
+                val sb = StringBuilder(128)
+                for (j in 0 until 64) {
+                    sb.append(String.format(Locale.US, "%02x", xbm[offset + j].toInt() and 0xFF))
+                }
+                packets.add("IMG\t$offset\t$sb")
+            }
+            uploadStatusText.text = "Scaled photo sent ✓"
+        } else {
+            val tot = monos.size
+            for (f in 0 until tot) {
+                val xbm = packMonoToXbm(monos[f])
+                for (offset in 0 until 1024 step 64) {
+                    val sb = StringBuilder(128)
+                    for (j in 0 until 64) {
+                        sb.append(String.format(Locale.US, "%02x", xbm[offset + j].toInt() and 0xFF))
+                    }
+                    packets.add("GIF\t$f\t$tot\t$offset\t$sb")
+                }
+            }
+            uploadStatusText.text = "Scaled GIF ($tot frames) sent ✓"
+        }
+        listener.sendCommands(packets)
     }
 
     private fun updateBar(fillView: View, pctView: TextView, pct: Int) {
@@ -1191,6 +1473,7 @@ class MainActivity : Activity() {
         }
 
         val (moodLabel, moodCol) = when (MochiListener.currentMood) {
+            "GIF" -> Pair("Mood: Playing Animated GIF 🎞️", Color.parseColor("#F472B6"))
             "DRAWING" -> Pair("Mood: Photo / Doodle Mode 🎨", Color.parseColor("#38BDF8"))
             "MESSAGE" -> Pair("Mood: Displaying Note 💬", Color.parseColor("#F472B6"))
             "ANGRY" -> Pair("Mood: Angry 💢 (Blush 3x to calm!)", Color.parseColor("#FB7185"))
@@ -1259,6 +1542,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         handler.removeCallbacks(ticker)
+        stopPreviewAnimation()
         super.onPause()
     }
 }
